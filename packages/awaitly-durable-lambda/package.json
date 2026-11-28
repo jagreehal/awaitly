@@ -83,7 +83,7 @@
     "tsx": "4.23.8",
     "typescript": "5.9.3",
     "vitest": "4.1.10",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "publishConfig": {
     "access": "public",
