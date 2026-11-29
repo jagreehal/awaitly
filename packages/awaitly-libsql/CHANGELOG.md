@@ -1,5 +1,12 @@
 # awaitly-libsql
 
+## 41.0.0
+
+### Patch Changes
+
+- Updated dependencies [c41edaa]
+  - awaitly@7.4.0
+
 ## 40.0.0
 
 ### Patch Changes
