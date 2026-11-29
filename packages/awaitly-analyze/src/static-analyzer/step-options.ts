@@ -125,6 +125,8 @@ export function attachStepDocsAndDepLocation(
  */
 export interface StepOptions {
   key?: string;
+  /** The key expression as written, so two template keys stay distinguishable. */
+  keyText?: string;
   description?: string;
   markdown?: string;
   retry?: StaticRetryConfig;
@@ -166,6 +168,7 @@ export function extractStepOptions(optionsNode: Node): StepOptions {
 
     if (propName === "key" && init) {
       options.key = extractStringValue(init);
+      options.keyText = init.getText();
     } else if (propName === "description" && init) {
       options.description = extractStringValue(init);
     } else if (propName === "markdown" && init) {
@@ -382,6 +385,11 @@ export function extractRetryConfig(node: Node): StaticRetryConfig {
   }
 
   for (const prop of node.getProperties()) {
+    // `retryIf() { ... }` and `{ retryIf }` are predicates too.
+    if ((Node.isMethodDeclaration(prop) || Node.isShorthandPropertyAssignment(prop)) && ["retryOn", "retryIf", "shouldRetry"].includes(prop.getName())) {
+      config.retryOn = prop.getText();
+      continue;
+    }
     if (!Node.isPropertyAssignment(prop)) continue;
 
     const propName = prop.getName();
@@ -398,7 +406,7 @@ export function extractRetryConfig(node: Node): StaticRetryConfig {
       }
     } else if (propName === "baseDelay" && init) {
       config.baseDelay = extractNumberValue(init);
-    } else if (propName === "retryOn" && init) {
+    } else if ((propName === "retryOn" || propName === "retryIf" || propName === "shouldRetry") && init) {
       config.retryOn = init.getText();
     } else if (propName === "initialDelay" && init) {
       config.initialDelay = extractNumberValue(init);

@@ -20,6 +20,89 @@ ${body}
 describe('durable-no-nondeterminism', () => {
   const rule = 'durable-no-nondeterminism';
 
+  describe('awaitly durable.run', () => {
+    const run = (body: string, opts = "{ id: `checkout-${order.id}`, store }") => `
+import { durable } from 'awaitly/durable';
+export const go = (order) => durable.run(deps, async ({ step, deps: d }) => {
+${body}
+}, ${opts});`;
+
+    it('flags nondeterminism in the callback, including nested helpers', () => {
+      const code = run(`
+        const t = Date.now();
+        const pick = () => Math.random();
+        await step('save', () => d.save(t));`);
+      expect(ruleIds(code, rule)).toEqual(['nondeterministicRun', 'nondeterministicRun']);
+    });
+
+    it('allows nondeterminism inside a step, its options, and step helpers', () => {
+      const code = run(`
+        const id = await step('mint', () => crypto.randomUUID(), { compensate: () => log(Date.now()) });
+        await step.try('stamp', () => d.save(new Date()), { error: 'X' });`);
+      expect(ruleIds(code, rule)).toEqual([]);
+    });
+
+    it('flags a random durable run id', () => {
+      const code = run("await step('a', () => d.a());", "{ id: `checkout-${crypto.randomUUID()}`, store }");
+      expect(ruleIds(code, rule)).toEqual(['nondeterministicId']);
+      expect(lint(code, rule)[0]?.message).toContain("crashed run can't resume");
+    });
+
+    it('flags randomness in checkpoint keys and uncheckpointed branch conditions', () => {
+      const code = run(`
+        await step('save', () => d.save(), { key: crypto.randomUUID() });
+        if (step.if('branch', 'random choice', () => Math.random() > 0.5)) await step('next', () => d.save());`);
+      expect(ruleIds(code, rule)).toEqual(['nondeterministicRun', 'nondeterministicRun']);
+    });
+
+    it('flags replayed label and branch conditions', () => {
+      const code = run(`
+        if (step.label('choice', 'random', () => Math.random() > 0.5)) await step('a', () => d.a());
+        await step.branch('other', {
+          conditionLabel: 'random', condition: () => Math.random() > 0.5,
+          then: () => step('b', () => d.a()), else: () => step('c', () => d.a())
+        });`);
+      expect(ruleIds(code, rule)).toEqual(['nondeterministicRun', 'nondeterministicRun']);
+    });
+
+    it('flags randomness in a race callback because the scope wrapper is not checkpointed', () => {
+      const code = run(`
+        const choice = await step.race('choice', async () => ok(Math.random()));
+        if (choice > 0.5) await step('save', () => d.save());`);
+      expect(ruleIds(code, rule)).toEqual(['nondeterministicRun']);
+    });
+
+    it('flags randomness in step.all and step.map unless a key checkpoints them', () => {
+      const code = run(`
+        await step.all('both', { a: () => d.a(Math.random()) });
+        await step.map('each', items, (i) => d.a(Date.now()));
+        await step.all('keyed', { a: () => d.a(Math.random()) }, { key: 'keyed-' + order.id });`);
+      expect(ruleIds(code, rule)).toEqual(['nondeterministicRun', 'nondeterministicRun']);
+    });
+
+    it.each([
+      "await step('stamp', async () => ok(Date.now()), { key: undefined });",
+      "await step.all('stamp', { a: () => d.a(Date.now()) }, { key: undefined });",
+      "await step.map('stamp', items, () => d.a(Date.now()), { key: undefined });",
+    ])('flags a callback whose explicit undefined key disables checkpointing: %s', (body) => {
+      expect(ruleIds(run(body), rule)).toEqual(['nondeterministicRun']);
+    });
+
+    it.each([
+      "await step.try('stamp', () => Date.now(), { error: 'FAILED', key: undefined });",
+      "await step.retry('stamp', async () => ok(Date.now()), { attempts: 2, key: undefined });",
+      "await step.withTimeout('stamp', async () => ok(Date.now()), { ms: 100, key: undefined });",
+    ])('allows randomness when the helper still checkpoints an undefined key by id: %s', (body) => {
+      expect(ruleIds(run(body), rule)).toEqual([]);
+    });
+
+    it('ignores other options and a durable that is not from awaitly/durable', () => {
+      expect(ruleIds(run("await step('a', () => d.a());", '{ id: order.id, lockTtlMs: Date.now() }'), rule)).toEqual([]);
+      const local = run('const t = Date.now();').replace("import { durable } from 'awaitly/durable';", 'const durable = makeDurable();');
+      expect(ruleIds(local, rule)).toEqual([]);
+    });
+  });
+
   it.each([
     ['Date.now()', 'const t = Date.now();'],
     ['new Date()', 'const t = new Date();'],

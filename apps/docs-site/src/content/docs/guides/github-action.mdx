@@ -15,7 +15,7 @@ One comment, updated in place on every push:
 
 - **Merge risk**: 🟢 Low, 🟡 Moderate or 🔴 High, with the reason in one line.
 - **Walkthrough**: a table of every workflow the PR changed, with steps, error types and complexity before and after.
-- **Checks**: structural regressions, new doctor findings, new error types, complexity.
+- **Checks**: structural regressions, new doctor findings, new error types, changed deps, complexity.
 - **Railway diagram** for each changed workflow. GitHub renders it, open by default.
 - **Diff of steps** under each diagram: `+ refund`, `- getUser`.
 - **Prompt for AI agents**: every regression and finding with file and line, ready to paste into a coding agent.
@@ -58,6 +58,8 @@ flowchart LR
 
 <Aside type="tip" title="Regressions are removals">
 A regression is something the base had and the head lacks: a removed step, a removed `parallel`, `race` or conditional block, or a whole workflow. Additions never fail the check, so an accidental deletion stands out.
+
+Three changes count as regressions in a `durable.run` workflow: a renamed step id, since a run in progress resumes by id and runs the renamed step again; a changed step `key` or `step.forEach` `stepIdPattern`, since checkpoints are matched by those too; and a dep the workflow calls that gains a `throw`, since a thrown step re-runs on resume.
 </Aside>
 
 ## Install
@@ -218,7 +220,7 @@ on:
 | Risk | When |
 |---|---|
 | 🔴 **High** | A structural regression, or a new doctor finding with severity `error` |
-| 🟡 **Moderate** | A new doctor `warning`, or a workflow whose cyclomatic complexity rose past the warning threshold (10) |
+| 🟡 **Moderate** | A new doctor `warning`, a workflow that calls a function the change edited in another file, or a workflow whose cyclomatic complexity rose past the warning threshold (10) |
 | 🟢 **Low** | Everything else, including any number of additions |
 
 The review runs the doctor on both sides of each file and reports only findings the change introduced. A finding that moved lines stays out of the report.
@@ -243,7 +245,7 @@ npx awaitly-analyze review --base main --head HEAD --format json --fail-on-regre
 | `[PATHSPEC...]` | Git pathspecs restricting the change set |
 | `--base <ref>` | Ref to compare against (default: `HEAD`) |
 | `--head <ref>` | Ref holding the change (default: the working tree) |
-| `--format markdown\|json` | JSON carries `files`, `regressions`, `newFindings`, `risk` and the rendered `markdown` |
+| `--format markdown\|json` | JSON carries `files`, `regressions`, `newFindings`, `depImpacts`, `risk` and the rendered `markdown` |
 | `-o, --output <file>` | Write the report to a file |
 | `--fail-on-regression` | Exit 1 when merge risk is high |
 | `--include-tests` | Also review `*.test.ts` / `*.spec.ts` files |

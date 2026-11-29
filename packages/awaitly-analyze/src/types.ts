@@ -44,6 +44,8 @@ export interface StaticBaseNode {
   name?: string;
   /** Cache key if specified (may be "<dynamic>" for template literals) */
   key?: string;
+  /** The key expression as written in source */
+  keyText?: string;
   /** Source location in the original file */
   location?: SourceLocation;
 }
@@ -203,7 +205,7 @@ export interface StaticRetryConfig {
   attempts?: number | "<dynamic>";
   backoff?: "fixed" | "linear" | "exponential" | "<dynamic>";
   baseDelay?: number | "<dynamic>";
-  /** Condition as source code string */
+  /** Retry predicate as source code (`shouldRetry` or `retryIf`) */
   retryOn?: string;
   /** Initial delay in milliseconds before the first retry */
   initialDelay?: number | "<dynamic>";
@@ -514,6 +516,8 @@ export interface StaticWorkflowNode extends StaticBaseNode {
    * `run`. Holds the call form that needs the name.
    */
   unnamedTrace?: UnnamedTraceForm;
+  /** Started by awaitly/durable's `durable.run`: completed steps are restored by id on resume. */
+  durable?: true;
   /** Declared errors for the workflow (strict mode contract) */
   declaredErrors?: string[];
   /** Inferred return type of the workflow callback (from type checker) */

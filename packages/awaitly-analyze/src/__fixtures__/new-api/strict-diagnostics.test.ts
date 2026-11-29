@@ -527,4 +527,51 @@ describe("Strict Mode Diagnostics", () => {
       expect(ir.root.workflowName).toBe("checkout");
     });
   });
+
+  describe("retry rules", () => {
+    const rules = (options: string, helper = "step") =>
+      validateStrict(
+        analyzeWorkflowSource(`
+          import { createWorkflow, ok } from "awaitly";
+          const workflow = createWorkflow("checkout", { charge: async () => ok({ id: "c" }) });
+          await workflow.run(async ({ step, deps }) => {
+            await ${helper}('charge', () => deps.charge(), { errors: ['DECLINED'], ${options} });
+          });
+        `)[0],
+      ).diagnostics.map((d) => d.rule).filter((r) => r === "timeout-without-signal" || r === "retry-without-predicate");
+
+    it("flags a retried timeout without signal, and a retry without retryIf", () => {
+      expect(rules("timeout: { ms: 3000 }, retry: { attempts: 2 }")).toEqual([
+        "timeout-without-signal",
+        "retry-without-predicate",
+      ]);
+    });
+
+    it("accepts signal: true or false, and retryIf or shouldRetry", () => {
+      expect(rules("timeout: { ms: 3000, signal: true }, retry: { attempts: 2, retryIf: (e) => e.type === 'TIMEOUT' }")).toEqual([]);
+      expect(rules("timeout: { ms: 3000, signal: false }, retry: { attempts: 2, shouldRetry: () => true }")).toEqual([]);
+    });
+
+    it.each(["retryIf", "shouldRetry"])("accepts a %s method as the retry predicate", (predicate) => {
+      expect(rules(`retry: { attempts: 2, ${predicate}() { return false; } }`)).toEqual([]);
+    });
+
+    it("stays quiet without a retry, or with a single attempt", () => {
+      expect(rules("timeout: { ms: 3000 }")).toEqual([]);
+      expect(rules("timeout: { ms: 3000 }, retry: { attempts: 1 }")).toEqual([]);
+    });
+  });
+
+  describe("durable flag", () => {
+    it("marks durable.run workflows and only those", () => {
+      const irs = analyzeWorkflowSource(`
+        import { run, ok } from "awaitly";
+        import { durable } from "awaitly/durable";
+        const load = async () => ok(1);
+        export const a = () => durable.run({ load }, async ({ step, deps }) => { await step('load', () => deps.load()); }, { id: 'a', store, workflowName: 'a' });
+        export const b = () => run({ load }, async (s) => s.load(), { workflowName: 'b' });
+      `);
+      expect(irs.map((ir) => [ir.root.workflowName, ir.root.durable ?? false])).toEqual([["a", true], ["b", false]]);
+    });
+  });
 });

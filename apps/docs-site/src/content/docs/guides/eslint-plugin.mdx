@@ -376,6 +376,16 @@ const id = crypto.randomUUID();
 const id = await context.step('newId', async () => crypto.randomUUID());
 ```
 
+The rule covers `durable.run` from `awaitly/durable` too: the callback replays on resume, so compute these values in a `step`. It also flags them in the run's `id`, where a random value starts a new run on every call.
+
+```typescript
+// Bad
+durable.run(deps, fn, { id: `checkout-${crypto.randomUUID()}`, store });
+
+// Good
+durable.run(deps, fn, { id: `checkout-${order.id}`, store });
+```
+
 #### `awaitly/durable-context-scope`
 
 **Severity**: error

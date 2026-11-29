@@ -101,7 +101,7 @@ const CATEGORY_BLURB = {
   result: "Result usage: ok/err, propagation, double-wrap.",
   error: "Boundary handling: isUnexpectedError, .cause, normalization.",
   concurrency: "step.all / step.map / step.race vs Promise.*.",
-  durable: "AWS Lambda durable functions: what replays, and what a step must contain.",
+  durable: "Durable runs (awaitly/durable and AWS Lambda durable functions): what replays, and what a step must contain.",
   runtime: "Failures only observable at runtime.",
 };
 
@@ -112,6 +112,14 @@ const CATEGORY_BLURB = {
 function escapeMdxProse(text) {
   return text.replace(/\{/g, "\\{").replace(/\}/g, "\\}");
 }
+
+/** Slugs only the analyzer emits have no lint description or runtime hint to borrow. */
+const ANALYZER_DESCRIPTIONS = {
+  "step-timeout-signal":
+    "A step that retries after a timeout must pass the abort signal on (timeout: { ms, signal: true }). Otherwise the timed-out attempt keeps running and the retry repeats its effect, such as a charge or an email.",
+  "step-retry-predicate":
+    "A retried step should say which errors are worth retrying (retryIf). The default retries every typed error, including permanent ones such as a decline or a validation failure.",
+};
 
 function renderSlugSection(slug) {
   const lint = lintMap[slug];
@@ -132,7 +140,7 @@ function renderSlugSection(slug) {
     );
 
   const description =
-    lint?.description || runtime?.hint || `Canonical awaitly slug: ${slug}`;
+    lint?.description || runtime?.hint || ANALYZER_DESCRIPTIONS[slug] || `Canonical awaitly slug: ${slug}`;
   const hint = runtime?.hint || lint?.description || "";
 
   const lines = [];

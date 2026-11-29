@@ -58,7 +58,9 @@ export type StrictRule =
   | "unlabelled-loop"
   | "parallel-missing-errors"
   | "loop-missing-collect"
-  | "unnamed-trace";
+  | "unnamed-trace"
+  | "timeout-without-signal"
+  | "retry-without-predicate";
 
 /**
  * Result of strict mode validation.
@@ -122,6 +124,8 @@ export const STRICT_RULE_TO_SLUG: Record<StrictRule, AwaitlySlug> = {
   // Missing `collect` is fundamentally a Result-handling gap inside a loop.
   "loop-missing-collect": "result-require-handling",
   "unnamed-trace": "workflow-unnamed-trace",
+  "timeout-without-signal": "step-timeout-signal",
+  "retry-without-predicate": "step-retry-predicate",
 };
 
 function createDiagnostic(input: {
@@ -323,6 +327,34 @@ function validateStep(
       severity: "warning",
       message: `Step "${node.name ?? node.stepId ?? node.id}" does not declare its errors`,
       fix: "Add errors: ['ERROR_TAG'] or errors: [] to step options",
+      location: node.location,
+      nodeId: node.id,
+    }));
+  }
+
+  const label = node.stepId && !node.stepId.startsWith("<") ? node.stepId : (node.name ?? node.id);
+  const retries = node.retry !== undefined && node.retry.attempts !== 1;
+
+  // A timed-out attempt keeps running unless it gets the abort signal, so the
+  // retry starts the same effect while the first one may still land.
+  if (retries && node.timeout && node.timeout.signal === undefined) {
+    diagnostics.push(createDiagnostic({
+      rule: "timeout-without-signal",
+      severity: "warning",
+      message: `Step "${label}" retries after a timeout, but the timed-out attempt keeps running: an effect such as a charge or an email can happen twice`,
+      fix: "Add signal: true to timeout and pass the AbortSignal the operation receives to fetch or your client; or set signal: false to confirm the operation is safe to repeat",
+      location: node.location,
+      nodeId: node.id,
+    }));
+  }
+
+  // The default predicate retries every typed error, declines and validation included.
+  if (retries && node.retry?.retryOn === undefined) {
+    diagnostics.push(createDiagnostic({
+      rule: "retry-without-predicate",
+      severity: "warning",
+      message: `Step "${label}" retries every typed error, including permanent ones such as a decline or a validation failure`,
+      fix: "Add retryIf: (e) => e.type === 'TIMEOUT' (the errors worth retrying), or retryIf: () => true to retry all of them on purpose",
       location: node.location,
       nodeId: node.id,
     }));
