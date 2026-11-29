@@ -89,6 +89,18 @@ Disallow non-deterministic values in cache keys. Using Date.now(), Math.random()
 Cache key contains '{{name}}' which produces a different value on each call. Use stable identifiers like user IDs or idempotency keys instead.
 ```
 
+### `step-timeout-signal` \{#step-timeout-signal\}
+
+A step that retries after a timeout must pass the abort signal on (timeout: \{ ms, signal: true \}). Otherwise the timed-out attempt keeps running and the retry repeats its effect, such as a charge or an email.
+
+- **Analyzer:** `awaitly-analyze --doctor` strict rules `timeout-without-signal`
+
+### `step-retry-predicate` \{#step-retry-predicate\}
+
+A retried step should say which errors are worth retrying (retryIf). The default retries every typed error, including permanent ones such as a decline or a validation failure.
+
+- **Analyzer:** `awaitly-analyze --doctor` strict rules `retry-without-predicate`
+
 ## `workflow-*`
 
 createWorkflow / run / runWithState shape.
@@ -307,7 +319,7 @@ Use step.allSettled() instead of Promise.allSettled() inside workflows.
 
 ## `durable-*`
 
-AWS Lambda durable functions: what replays, and what a step must contain.
+Durable runs (awaitly/durable and AWS Lambda durable functions): what replays, and what a step must contain.
 
 ### `durable-no-nondeterminism` \{#durable-no-nondeterminism\}
 
@@ -317,6 +329,8 @@ Disallow time, randomness, and IDs in durable orchestration code; compute them i
 
 ```text
 {{api}} returns a different value when this durable function replays. Compute it inside context.step(...) so the value is checkpointed.
+{{api}} returns a different value when durable.run resumes this workflow, so the resumed run can take another path. Compute it inside step(...) so the value is checkpointed.
+{{api}} in the durable.run id gives every call a new run: a crashed run can't resume and a redelivered event runs every step again. Derive the id from the input (an order or event id).
 ```
 
 ### `durable-context-scope` \{#durable-context-scope\}

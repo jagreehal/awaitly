@@ -12,14 +12,16 @@
 
 import { execFileSync } from "child_process";
 import { readFileSync } from "fs";
-import { join } from "path";
+import { join, posix } from "path";
+import { loadTsMorph } from "./ts-morph-loader";
+import type { Node as TsNode, SourceFile as TsSourceFile } from "ts-morph";
 import { analyzeWorkflowSource } from "./static-analyzer";
 import { diffWorkflows } from "./diff/diff-engine";
 import type { WorkflowDiff } from "./diff/types";
 import { calculateComplexity, DEFAULT_THRESHOLDS } from "./complexity";
 import { validateStrict, type StrictDiagnostic } from "./strict-diagnostics";
 import { renderRailwayMermaid } from "./output/railway";
-import type { StaticWorkflowIR } from "./types";
+import { getStaticChildren, type StaticFlowNode, type StaticWorkflowIR } from "./types";
 
 export interface ReviewOptions {
   /** Ref the change is compared against. */
@@ -48,6 +50,23 @@ export interface ReviewWorkflow {
   diff?: WorkflowDiff;
   /** Railway diagram of the head version, for changed and added workflows. */
   railway?: string;
+  /** Started by `durable.run`: completed steps are restored by id on resume. */
+  durable?: true;
+  /** Changed step keys and stepIdPatterns, for durable workflows. */
+  identityChanges?: string[];
+  /** Renamed steps whose checkpoint identity changed (no explicit key kept it), for durable workflows. */
+  checkpointRenames?: string[];
+}
+
+/** A workflow that calls an exported function the change edited in another file. */
+export interface ReviewDepImpact {
+  depFile: string;
+  dep: string;
+  file: string;
+  workflow: string;
+  durable: boolean;
+  /** The function gained a `throw`. Under `durable.run` a thrown step re-runs on resume; a returned err stays decided. */
+  nowThrows: boolean;
 }
 
 export interface ReviewFinding {
@@ -80,6 +99,8 @@ export interface ReviewReport {
   regressions: ReviewRegression[];
   /** Doctor findings present in head and absent in base, per file. */
   newFindings: ReviewFinding[];
+  /** Workflows that call a function the change edited in another file. */
+  depImpacts: ReviewDepImpact[];
   risk: "low" | "moderate" | "high";
 }
 
@@ -166,6 +187,45 @@ function analyzeSide(source: string | undefined): StaticWorkflowIR[] {
   }
 }
 
+/**
+ * What a durable run matches checkpoints by, beyond the step id: each step's
+ * `key` and each `step.forEach` `stepIdPattern`, one entry per occurrence.
+ */
+function durableIdentity(ir: StaticWorkflowIR): Map<string, { label: string; value: string }> {
+  const out = new Map<string, { label: string; value: string }>();
+  // Two steps can share an id (one per loop, say), so each occurrence keeps its own entry.
+  const seen = new Map<string, number>();
+  const occurrence = (id: string) => {
+    const n = seen.get(id) ?? 0;
+    seen.set(id, n + 1);
+    return `${id}#${n}`;
+  };
+  const walk = (nodes: StaticFlowNode[]) => {
+    for (const node of nodes) {
+      if (node.type === "step" && node.stepId) {
+        out.set(occurrence(`step:${node.stepId}`), { label: `key of \`${node.stepId}\``, value: (node.key === "<dynamic>" ? node.keyText : node.key) ?? "(none)" });
+      } else if (node.type === "loop" && node.loopType === "step.forEach") {
+        const id = node.loopId ?? node.name ?? node.id;
+        out.set(occurrence(`loop:${id}`), { label: `stepIdPattern of \`${id}\``, value: node.stepIdPattern ?? "(index)" });
+      }
+      walk(getStaticChildren(node));
+    }
+  };
+  walk(ir.root.children);
+  return out;
+}
+
+/** Keys and stepIdPatterns that changed for steps and loops present on both sides. */
+function identityChanges(before: StaticWorkflowIR, after: StaticWorkflowIR): string[] {
+  const old = durableIdentity(before);
+  const changes: string[] = [];
+  for (const [id, now] of durableIdentity(after)) {
+    const prev = old.get(id);
+    if (prev && prev.value !== now.value) changes.push(`${now.label}: \`${prev.value}\` → \`${now.value}\``);
+  }
+  return changes;
+}
+
 const shapeOf = (ir: StaticWorkflowIR): WorkflowShape => ({
   steps: ir.metadata.stats.totalSteps,
   dependencies: ir.root.dependencies.length,
@@ -207,8 +267,22 @@ function reviewWorkflows(before: StaticWorkflowIR[], after: StaticWorkflowIR[]):
     const { stepsAdded, stepsRemoved, stepsRenamed, stepsMoved, structuralChanges } = diff.summary;
     const before = shapeOf(b);
     const after = shapeOf(a);
+    const identity = a.root.durable ? identityChanges(b, a) : [];
+    // Checkpoints are looked up by key when one is given, else by step id, so a rename that keeps its key is safe.
+    const keysBefore = durableIdentity(b);
+    const keysAfter = durableIdentity(a);
+    const checkpointRenames = a.root.durable
+      ? diff.steps
+          .filter((s) => s.kind === "renamed")
+          .filter((s) => {
+            const was = keysBefore.get(`step:${s.previousStepId ?? ""}#0`)?.value;
+            return was === undefined || was === "(none)" || was !== keysAfter.get(`step:${s.stepId}#0`)?.value;
+          })
+          .map((s) => `\`${s.previousStepId ?? "?"}\` → \`${s.stepId}\``)
+      : [];
     const changed =
       stepsAdded + stepsRemoved + stepsRenamed + stepsMoved + structuralChanges > 0 ||
+      identity.length > 0 ||
       errorsAdded(before, after).length + errorsAdded(after, before).length > 0;
     workflows.push({
       name,
@@ -217,6 +291,9 @@ function reviewWorkflows(before: StaticWorkflowIR[], after: StaticWorkflowIR[]):
       after,
       diff,
       railway: changed ? railwayOf(a) : undefined,
+      ...(a.root.durable ? { durable: true as const } : {}),
+      ...(identity.length > 0 ? { identityChanges: identity } : {}),
+      ...(checkpointRenames.length > 0 ? { checkpointRenames } : {}),
     });
   }
   for (const b of remaining) {
@@ -273,13 +350,180 @@ const complexityRose = (w: ReviewWorkflow): boolean =>
   w.after.complexity >= DEFAULT_THRESHOLDS.cyclomaticWarning &&
   w.after.complexity > (w.before?.complexity ?? 0);
 
+// ---------------------------------------------------------------------------
+// Changed deps
+// ---------------------------------------------------------------------------
+
+type ExportedFn = { text: string; throws: number };
+
+/** Exported functions (declarations and const arrows) with their text and count of throws that escape. */
+function exportedFunctions(source: string): Map<string, ExportedFn> {
+  const { Project, Node, SyntaxKind } = loadTsMorph();
+  const sf = new Project({ useInMemoryFileSystem: true }).createSourceFile("dep.ts", source);
+  const fns = new Map<string, ExportedFn>();
+  for (const [name, [decl]] of sf.getExportedDeclarations()) {
+    const fn = Node.isVariableDeclaration(decl) ? decl.getInitializer() : decl;
+    if (!fn || !(Node.isFunctionDeclaration(fn) || Node.isArrowFunction(fn) || Node.isFunctionExpression(fn))) continue;
+    // A throw inside a try that has a catch is handled here and does not escape.
+    const escapes = fn.getDescendantsOfKind(SyntaxKind.ThrowStatement).filter((t) => {
+      for (let n: TsNode | undefined = t.getParent(); n && n !== fn; n = n.getParent()) {
+        // A try outside a nested function does not catch what that function throws later (a .then callback, say).
+        if (Node.isFunctionLikeDeclaration(n)) return true;
+        const parent = n.getParent();
+        if (parent && Node.isTryStatement(parent) && parent.getTryBlock() === n && parent.getCatchClause()) return false;
+      }
+      return true;
+    });
+    fns.set(name, { text: fn.getText(), throws: escapes.length });
+  }
+  return fns;
+}
+
+/** Exported functions whose body changed, mapped to whether each gained a `throw`. */
+function changedExports(before: string, after: string): Map<string, boolean> {
+  const changed = new Map<string, boolean>();
+  try {
+    const old = exportedFunctions(before);
+    for (const [name, fn] of exportedFunctions(after)) {
+      const prev = old.get(name);
+      if (prev && prev.text !== fn.text) changed.set(name, fn.throws > prev.throws);
+    }
+  } catch {
+    // Unparseable source: no dep impact to report.
+  }
+  return changed;
+}
+
+const stripExt = (path: string) => path.replace(/\.(tsx?|jsx?|mjs|cjs)$/, "");
+
+/**
+ * Changed exports of `depPath` that `start` reaches. Identifiers resolve by
+ * lexical scope (a local that shadows an import is not the import), and the
+ * walk follows same-file declarations they resolve to, so `const deps = { sendInvoice }`
+ * and `const { sendInvoice } = ns` lead back to the import.
+ */
+function depsReachedBy(sf: TsSourceFile, start: TsNode, importer: string, depPath: string, names: ReadonlySet<string>): Set<string> {
+  const { Node, SyntaxKind } = loadTsMorph();
+  const target = stripExt(depPath);
+  const fromDep = (decl: TsNode | undefined): boolean => {
+    if (!decl || !Node.isImportDeclaration(decl)) return false;
+    const spec = decl.getModuleSpecifierValue();
+    if (!spec.startsWith(".")) return false;
+    const resolved = stripExt(posix.normalize(posix.join(posix.dirname(importer), spec)));
+    return resolved === target || `${resolved}/index` === target;
+  };
+  /** The changed export a declaration binds, or "*" for a namespace import of the dep. */
+  const bound = (decl: TsNode): string | undefined => {
+    if (Node.isImportSpecifier(decl)) {
+      return fromDep(decl.getImportDeclaration()) && names.has(decl.getName()) ? decl.getName() : undefined;
+    }
+    if (Node.isImportClause(decl)) return fromDep(decl.getParent()) && names.has("default") ? "default" : undefined;
+    if (Node.isNamespaceImport(decl)) return fromDep(decl.getParent()?.getParent()) ? "*" : undefined;
+    if (Node.isBindingElement(decl)) {
+      const declaration = decl.getParent()?.getParent();
+      const init = declaration && Node.isVariableDeclaration(declaration) ? declaration.getInitializer() : undefined;
+      if (init && Node.isIdentifier(init) && (init.getSymbol()?.getDeclarations() ?? []).some((d) => bound(d) === "*")) {
+        const name = decl.getPropertyNameNode()?.getText() ?? decl.getName();
+        return names.has(name) ? name : undefined;
+      }
+    }
+    return undefined;
+  };
+  const reached = new Set<string>();
+  const seen = new Set<TsNode>();
+  const queue: TsNode[] = [start];
+  while (queue.length > 0) {
+    const node = queue.pop()!;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    for (const id of node.getDescendantsOfKind(SyntaxKind.Identifier)) {
+      const parent = id.getParent();
+      // `{ sendInvoice }` names a property; the value it reads is the variable.
+      const symbol =
+        parent && Node.isShorthandPropertyAssignment(parent) ? parent.getValueSymbol() : id.getSymbol();
+      for (const decl of symbol?.getDeclarations() ?? []) {
+        const dep = bound(decl);
+        if (dep === "*") {
+          if (parent && Node.isPropertyAccessExpression(parent) && parent.getExpression() === id && names.has(parent.getName())) {
+            reached.add(parent.getName());
+          }
+        } else if (dep) {
+          reached.add(dep);
+        } else if (decl.getSourceFile() === sf) {
+          queue.push(Node.isBindingElement(decl) ? (decl.getFirstAncestorByKind(SyntaxKind.VariableDeclaration) ?? decl) : decl);
+        }
+      }
+    }
+  }
+  return reached;
+}
+
+/** The workflow's call, found from its IR location; the whole file when it cannot be found. */
+function workflowCall(sf: TsSourceFile, ir: StaticWorkflowIR): TsNode {
+  const { SyntaxKind } = loadTsMorph();
+  const loc = ir.root.location;
+  const call = loc
+    ? sf.getDescendantsOfKind(SyntaxKind.CallExpression).find((c) => {
+        const pos = sf.getLineAndColumnAtPos(c.getStart());
+        return pos.line === loc.line && pos.column - 1 === loc.column;
+      })
+    : undefined;
+  return call ?? sf;
+}
+
+/** Workflows outside the edited file that call a function it changed. */
+function depImpactsOf(
+  depPath: string,
+  changed: Map<string, boolean>,
+  options: ReviewOptions,
+  root: string
+): ReviewDepImpact[] {
+  const stem = posix.basename(stripExt(depPath)).replace(/^index$/, posix.basename(posix.dirname(depPath)));
+  let listed = "";
+  try {
+    // -z keeps non-ASCII paths unquoted, as in changedFiles.
+    listed = git(["grep", "-z", "-l", "-F", "-e", stem, ...(options.head ? [options.head] : []), "--", "*.ts", "*.tsx"], root);
+  } catch {
+    // git grep exits 1 when nothing matches
+  }
+  if (!options.head) {
+    // git grep skips untracked files; the working-tree review includes them.
+    const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--", "*.ts", "*.tsx"], root).split("\0");
+    listed += "\0" + untracked.filter((f) => f && sourceAt(undefined, f, root)?.includes(stem)).join("\0");
+  }
+  const { Project } = loadTsMorph();
+  const names = new Set(changed.keys());
+  const impacts: ReviewDepImpact[] = [];
+  for (const entry of listed.split("\0")) {
+    const file = options.head && entry.startsWith(`${options.head}:`) ? entry.slice(options.head.length + 1) : entry;
+    if (!file || file === depPath || !isReviewable(file, options.includeTests ?? false)) continue;
+    const source = sourceAt(options.head, file, root);
+    if (source === undefined) continue;
+    const sf = new Project({ useInMemoryFileSystem: true }).createSourceFile("importer.ts", source);
+    for (const ir of analyzeSide(source)) {
+      for (const dep of depsReachedBy(sf, workflowCall(sf, ir), file, depPath, names)) {
+        impacts.push({
+          depFile: depPath,
+          dep,
+          file,
+          workflow: ir.root.workflowName,
+          durable: ir.root.durable === true,
+          nowThrows: changed.get(dep) === true,
+        });
+      }
+    }
+  }
+  return impacts;
+}
+
 function riskOf(
   regressions: ReviewRegression[],
   findings: ReviewFinding[],
-  files: ReviewFile[]
+  files: ReviewFile[],
+  depImpacts: ReviewDepImpact[]
 ): ReviewReport["risk"] {
   if (regressions.length > 0 || findings.some((f) => f.severity === "error")) return "high";
-  if (findings.length > 0 || files.some((f) => f.workflows.some(complexityRose))) return "moderate";
+  if (findings.length > 0 || depImpacts.length > 0 || files.some((f) => f.workflows.some(complexityRose))) return "moderate";
   return "low";
 }
 
@@ -292,11 +536,16 @@ export function buildReview(options: ReviewOptions): ReviewReport {
   const files: ReviewFile[] = [];
   const regressions: ReviewRegression[] = [];
   const newFindings: ReviewFinding[] = [];
+  const depImpacts: ReviewDepImpact[] = [];
 
   for (const file of changedFiles(options, cwd)) {
     const beforeSrc =
       file.status === "added" ? undefined : sourceAt(options.base, file.previousPath ?? file.path, root);
     const afterSrc = file.status === "removed" ? undefined : sourceAt(options.head, file.path, root);
+    if (beforeSrc !== undefined && afterSrc !== undefined) {
+      const changed = changedExports(beforeSrc, afterSrc);
+      if (changed.size > 0) depImpacts.push(...depImpactsOf(file.path, changed, options, root));
+    }
     const before = analyzeSide(beforeSrc);
     const after = analyzeSide(afterSrc);
     const workflows = reviewWorkflows(before, after);
@@ -312,8 +561,33 @@ export function buildReview(options: ReviewOptions): ReviewReport {
         ];
         regressions.push({ file: file.path, workflow: w.name, description: removed.join(", ") });
       }
+      // A durable run in progress finds its completed steps by checkpoint identity; a renamed step is not found, so it runs again.
+      if (w.checkpointRenames) {
+        regressions.push({
+          file: file.path,
+          workflow: w.name,
+          description: `durable step id renamed (${w.checkpointRenames.join(", ")}): runs in progress re-run these steps when they resume`,
+        });
+      }
+      if (w.identityChanges) {
+        regressions.push({
+          file: file.path,
+          workflow: w.name,
+          description: `durable checkpoint key changed (${w.identityChanges.join(", ")}): runs in progress miss or mismatch these checkpoints when they resume`,
+        });
+      }
     }
     newFindings.push(...newFindingsOf(before, after, file.path));
+  }
+
+  for (const d of depImpacts) {
+    if (d.durable && d.nowThrows) {
+      regressions.push({
+        file: d.file,
+        workflow: d.workflow,
+        description: `dep \`${d.dep}\` (${d.depFile}) now throws: a thrown step re-runs when the durable run resumes, so its effects repeat`,
+      });
+    }
   }
 
   return {
@@ -322,7 +596,8 @@ export function buildReview(options: ReviewOptions): ReviewReport {
     files,
     regressions,
     newFindings,
-    risk: riskOf(regressions, newFindings, files),
+    depImpacts,
+    risk: riskOf(regressions, newFindings, files, depImpacts),
   };
 }
 
@@ -393,8 +668,10 @@ export function renderReviewMarkdown(
   const touched = workflows.filter((w) => w.kind !== "unchanged");
   const lines: string[] = [REVIEW_COMMENT_MARKER, "## awaitly review", ""];
 
-  if (workflows.length === 0) {
+  if (workflows.length === 0 && r.depImpacts.length === 0) {
     lines.push("No awaitly workflows changed.", "");
+  } else if (workflows.length === 0) {
+    lines.push(`**Merge risk:** ${RISK_LABEL[r.risk]}${riskReason(r)}`, "", "No workflow file changed, but workflows call changed deps.", "");
   } else if (touched.length === 0) {
     lines.push(`**Merge risk:** ${RISK_LABEL[r.risk]}${riskReason(r)}`, "", `No structural change in ${plural(workflows.length, "workflow")}.`, "");
   } else {
@@ -448,6 +725,14 @@ export function renderReviewMarkdown(
             .join("<br>")
     ),
     check("New error types", errorTypesAdded.length === 0, true, errorTypesAdded.join("<br>") || "none"),
+    check(
+      "Changed deps",
+      r.depImpacts.length === 0,
+      true,
+      r.depImpacts
+        .map((d) => `\`${d.workflow}\` (\`${d.file}\`) calls \`${d.dep}\` from \`${d.depFile}\`${d.nowThrows ? ", which now throws" : ""}`)
+        .join("<br>") || "none"
+    ),
     check("Complexity", complexityWarnings.length === 0, true, complexityWarnings.join("<br>") || "within thresholds"),
     ""
   );
@@ -480,7 +765,7 @@ export function renderReviewMarkdown(
     lines.push("</details>", "");
   }
 
-  if (r.regressions.length > 0 || r.newFindings.length > 0) {
+  if (r.regressions.length > 0 || r.newFindings.length > 0 || r.depImpacts.length > 0) {
     lines.push(
       "<details>",
       "<summary>🤖 Prompt for AI agents</summary>",
@@ -496,6 +781,9 @@ export function renderReviewMarkdown(
     }
     for (const f of r.newFindings) {
       lines.push(`- ${f.file}:${f.line} [${f.rule}] ${f.message}${f.fix ? ` Fix: ${f.fix}` : ""}`);
+    }
+    for (const d of r.depImpacts) {
+      lines.push(`- ${d.file}: workflow ${d.workflow} calls ${d.dep}, which changed in ${d.depFile}${d.nowThrows ? " and now throws" : ""}. Check the workflow still handles its errors, retries and resume.`);
     }
     lines.push("```", "", "</details>", "");
   }

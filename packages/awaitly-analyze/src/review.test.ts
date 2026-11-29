@@ -142,6 +142,244 @@ describe("review", () => {
   it("names the fetch to run when a ref cannot be resolved", () => {
     expect(() => buildReview({ base: "origin/nope", cwd })).toThrow(/git fetch origin nope/);
   });
+
+  describe("durable workflows and changed deps", () => {
+    const deps = (invoiceFails: string) => `
+import { ok, err, type AsyncResult } from 'awaitly';
+export async function charge(): AsyncResult<{ id: string }, 'DECLINED'> { return ok({ id: 'c' }); }
+export async function sendInvoice(): AsyncResult<void, 'INVOICE_FAILED'> {
+  await fetch('https://mail.example');
+  if (Math.random() > 1) ${invoiceFails}
+  return ok(undefined);
+}
+`;
+    const checkout = (chargeId: string) => `
+import { durable } from 'awaitly/durable';
+import * as deps from './deps';
+export const checkout = (id: string) => durable.run(
+  { charge: deps.charge, sendInvoice: deps.sendInvoice },
+  async ({ step, deps: d }) => {
+    await step('${chargeId}', () => d.charge(), { errors: ['DECLINED'] });
+    await step('invoice', () => d.sendInvoice(), { errors: ['INVOICE_FAILED'] });
+  },
+  { id: \`checkout-\${id}\`, store, workflowName: 'checkout' },
+);
+`;
+    beforeEach(() => {
+      write("src/deps.ts", deps("return err('INVOICE_FAILED');"));
+      write("src/durable.ts", checkout("charge"));
+      commit();
+    });
+
+    it("flags a renamed step id in a durable workflow as high risk", () => {
+      write("src/durable.ts", checkout("chargeCard"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.regressions).toEqual([
+        expect.objectContaining({ workflow: "checkout", description: expect.stringContaining("`charge` → `chargeCard`") }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+
+    it("flags a changed key or stepIdPattern in a durable workflow", () => {
+      const loop = (pattern: string, key: string) => `
+import { durable } from 'awaitly/durable';
+const pay = async (p: number) => ok(p);
+export const batch = (items: number[]) => durable.run({ pay }, async ({ step, deps }) => {
+  await step('prepare', () => deps.pay(0), { key: '${key}', errors: [] });
+  await step.forEach('payAll', items, { stepIdPattern: '${pattern}', maxIterations: 10, run: (i) => step('pay', () => deps.pay(i), { errors: [] }) });
+}, { id: 'batch', store, workflowName: 'batch' });
+`;
+      write("src/batch.ts", loop("pay-{i}", "v1"));
+      commit();
+      write("src/batch.ts", loop("item-{i}", "v2"));
+      const report = buildReview({ base: "HEAD", cwd });
+      const description = report.regressions.find((r) => r.workflow === "batch")?.description ?? "";
+      expect(description).toContain("key of `prepare`: `v1` → `v2`");
+      expect(description).toContain("stepIdPattern of `payAll`: `pay-{i}` → `item-{i}`");
+      expect(report.risk).toBe("high");
+    });
+
+    it("lists workflows that call a changed dep, and flags a new throw under durable.run", () => {
+      write("src/deps.ts", deps("throw new Error('insert failed');"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([
+        { depFile: "src/deps.ts", dep: "sendInvoice", file: "src/durable.ts", workflow: "checkout", durable: true, nowThrows: true },
+      ]);
+      expect(report.regressions).toEqual([
+        expect.objectContaining({ description: expect.stringContaining("now throws") }),
+      ]);
+      expect(report.risk).toBe("high");
+      expect(renderReviewMarkdown(report)).toContain("calls `sendInvoice` from `src/deps.ts`, which now throws");
+    });
+
+    it("reports a changed dep that does not throw as moderate", () => {
+      write("src/deps.ts", deps("return err('INVOICE_FAILED' as const);"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts.map((d) => [d.dep, d.nowThrows])).toEqual([["sendInvoice", false]]);
+      expect(report.regressions).toEqual([]);
+      expect(report.risk).toBe("moderate");
+    });
+
+    it("finds changed dependencies imported with a default import", () => {
+      const dep = (body: string) => `export default async function sendInvoice() { ${body} }`;
+      write("src/deps.ts", dep("return 1;"));
+      write("src/durable.ts", checkout("charge").replace("import * as deps from './deps';", "import sendInvoice from './deps';\nconst deps = { charge: async () => 1, sendInvoice };"));
+      commit();
+      write("src/deps.ts", dep("throw new Error('failed');"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([
+        expect.objectContaining({ dep: "default", workflow: "checkout", nowThrows: true }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+
+    it("does not flag an unused named import as a throwing workflow dependency", () => {
+      write("src/durable.ts", checkout("charge")
+        .replace("import * as deps from './deps';", "import { charge, sendInvoice } from './deps';")
+        .replace("{ charge: deps.charge, sendInvoice: deps.sendInvoice }", "{ charge }")
+        .replace("    await step('invoice', () => d.sendInvoice(), { errors: ['INVOICE_FAILED'] });", ""));
+      commit();
+      write("src/deps.ts", deps("throw new Error('failed');"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([]);
+      expect(report.regressions).toEqual([]);
+      expect(report.risk).toBe("low");
+    });
+
+    it("does not flag a durable step label rename with an unchanged explicit checkpoint key", () => {
+      const keyed = (id: string) => checkout(id).replace("{ errors: ['DECLINED'] }", "{ key: 'stable-charge', errors: ['DECLINED'] }");
+      write("src/durable.ts", keyed("charge"));
+      commit();
+      write("src/durable.ts", keyed("chargeCard"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.regressions).toEqual([]);
+      expect(report.risk).toBe("low");
+    });
+
+    it("flags a changed template checkpoint key", () => {
+      const keyed = (prefix: string) => checkout("charge").replace("{ errors: ['DECLINED'] }", "{ key: `" + prefix + "-${id}`, errors: ['DECLINED'] }");
+      write("src/durable.ts", keyed("charge"));
+      commit();
+      write("src/durable.ts", keyed("charge-v2"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.regressions).toEqual([
+        expect.objectContaining({ workflow: "checkout", description: expect.stringContaining("checkpoint key changed") }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+
+    it("finds changed namespace dependencies reached through destructuring", () => {
+      write("src/durable.ts", checkout("charge")
+        .replace("import * as deps from './deps';", "import * as imported from './deps';\nconst { charge, sendInvoice } = imported;")
+        .replace("{ charge: deps.charge, sendInvoice: deps.sendInvoice }", "{ charge, sendInvoice }"));
+      commit();
+      write("src/deps.ts", deps("throw new Error('failed');"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([
+        expect.objectContaining({ dep: "sendInvoice", workflow: "checkout", nowThrows: true }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+
+    it("does not mistake a local shadow for a changed imported dependency", () => {
+      write("src/durable.ts", checkout("charge")
+        .replace("import * as deps from './deps';", "import { charge, sendInvoice } from './deps';")
+        .replace("{ charge: deps.charge, sendInvoice: deps.sendInvoice }", "{ charge }")
+        .replace("    await step('invoice', () => d.sendInvoice(), { errors: ['INVOICE_FAILED'] });", "    const sendInvoice = () => 1;\n    sendInvoice();"));
+      commit();
+      write("src/deps.ts", deps("throw new Error('failed');"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([]);
+      expect(report.risk).toBe("low");
+    });
+
+    it("does not report a caught throw as a new escaping dependency failure", () => {
+      write("src/deps.ts", deps("try { throw new Error('invalid invoice'); } catch { return err('INVOICE_FAILED'); }"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([
+        expect.objectContaining({ dep: "sendInvoice", nowThrows: false }),
+      ]);
+      expect(report.regressions).toEqual([]);
+      expect(report.risk).toBe("moderate");
+    });
+
+    it("reports an asynchronous callback throw that escapes the surrounding try", async () => {
+      async function sendInvoice() {
+        try {
+          return Promise.resolve().then(() => { throw new Error("delivery failed"); });
+        } catch {
+          return { ok: false as const, error: "INVOICE_FAILED" as const };
+        }
+      }
+      await expect(sendInvoice()).rejects.toThrow("delivery failed");
+      const before = deps("return err('INVOICE_FAILED');");
+      write("src/deps.ts", before.slice(0, before.indexOf("export async function sendInvoice")) + `export ${sendInvoice.toString()}`);
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([
+        expect.objectContaining({ dep: "sendInvoice", nowThrows: true }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+
+    it("keeps separate checkpoint keys for repeated step ids in different loops", () => {
+      const batch = (key: string) => `
+import { durable } from 'awaitly/durable';
+import { ok } from 'awaitly';
+const pay = async (n: number) => ok(n);
+export const batch = () => durable.run({ pay }, async ({ step, deps }) => {
+  await step.forEach('first', [1], { stepIdPattern: 'first-{i}', maxIterations: 1,
+    run: (n) => step('pay', () => deps.pay(n), { key: '${key}', errors: [] }) });
+  await step.forEach('second', [2], { stepIdPattern: 'second-{i}', maxIterations: 1,
+    run: (n) => step('pay', () => deps.pay(n), { key: 'second-payment', errors: [] }) });
+}, { id: 'batch', store, workflowName: 'batch' });`;
+      write("src/batch.ts", batch("first-payment"));
+      commit();
+      write("src/batch.ts", batch("first-payment-v2"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.regressions).toEqual([
+        expect.objectContaining({ workflow: "batch", description: expect.stringContaining("checkpoint key changed") }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+
+    it("flags a changed allSettled group key that changes every operation checkpoint", () => {
+      const batch = (key: string) => `
+import { durable } from 'awaitly/durable';
+import * as deps from './deps';
+export const batch = () => durable.run({ charge: deps.charge }, async ({ step, deps: d }) => {
+  return step.allSettled('charges', { charge: () => d.charge() }, { key: '${key}' });
+}, { id: 'batch', store, workflowName: 'batch' });`;
+      write("src/batch.ts", batch("v1"));
+      commit();
+      write("src/batch.ts", batch("v2"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.regressions).toEqual([
+        expect.objectContaining({ workflow: "batch", description: expect.stringContaining("checkpoint key changed") }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+
+    it("finds changed dependencies used by an untracked workflow file", () => {
+      write("src/new-durable.ts", checkout("charge").replaceAll("checkout", "newCheckout"));
+      write("src/deps.ts", deps("throw new Error('failed');"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toContainEqual(
+        expect.objectContaining({ file: "src/new-durable.ts", workflow: "newCheckout", dep: "sendInvoice", nowThrows: true }),
+      );
+    });
+
+    it("finds dependency impacts in tracked workflows with non-ASCII filenames", () => {
+      git("mv", "src/durable.ts", "src/café.ts");
+      commit();
+      git("config", "core.quotepath", "true");
+      write("src/deps.ts", deps("throw new Error('failed');"));
+      const report = buildReview({ base: "HEAD", cwd });
+      expect(report.depImpacts).toEqual([
+        expect.objectContaining({ file: "src/café.ts", workflow: "checkout", dep: "sendInvoice", nowThrows: true }),
+      ]);
+      expect(report.risk).toBe("high");
+    });
+  });
 });
 
 describe("parseReviewArgs", () => {

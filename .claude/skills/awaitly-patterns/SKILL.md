@@ -95,6 +95,17 @@ Three entry points, three shapes. Picking the wrong one gives you an undefined
 Under `durable.run`, a step is restored on resume only when it has a cache key.
 
 - `step('id', fn)` and `step.retry('id', fn, opts)` key by their id by default.
+  Renaming a step id redeploys it as a new step: a run in progress re-runs it on
+  resume. Changing a `key` or `stepIdPattern` does the same. `awaitly-analyze review`
+  reports each as a regression.
+- **MUST** derive the `durable.run` `id` from the input (`checkout-${order.id}`).
+  A random or time-based id starts a new run on every call
+  (lint: `awaitly/durable-no-nondeterminism`, which also covers the callback).
+- **MUST** give a retried step `retryIf` naming the errors worth retrying. The
+  default retries every typed error, declines included (doctor: `retry-without-predicate`).
+- **MUST** set `timeout: { ms, signal: true }` on a retried step with a timeout and
+  pass the signal to the operation, or the timed-out attempt keeps running while
+  the retry repeats it (doctor: `timeout-without-signal`).
 - A step inside `step.forEach` is checkpointed per iteration. The identity
   comes from `stepIdPattern` when you give one, and from the iteration index
   otherwise. Supply the pattern so the runtime key matches the id the analyzer
@@ -375,6 +386,7 @@ const result = await durable.run(deps, async ({ step, deps: d }) => {
       step.retry('submitPayment', () => d.submitPayment(payment), {
         attempts: 3,
         backoff: 'exponential',
+        retryIf: (e) => e.type === 'GATEWAY_TIMEOUT',
       }),
   });
   return step('complete', () => d.complete(batch.id), { errors: [] });

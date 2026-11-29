@@ -527,6 +527,7 @@ function analyzeWorkflowCall(
     strict: workflowStrict.strict,
     declaredErrors: workflowStrict.declaredErrors,
     ...(unnamedTrace ? { unnamedTrace } : {}),
+    ...(workflowInfo.durable ? { durable: true as const } : {}),
   };
 
   // Best-effort: workflow callback return type (inline callback or callback-by-identifier).
@@ -1595,6 +1596,7 @@ function analyzeStepSleepCall(
   if (args[2] && Node.isObjectLiteralExpression(args[2])) {
     const options = extractStepOptions(args[2]);
     if (options.key) stepNode.key = options.key;
+    if (options.keyText) stepNode.keyText = options.keyText;
     if (options.description) stepNode.description = options.description;
     if (options.markdown) stepNode.markdown = options.markdown;
     if (options.intent) stepNode.intent = options.intent;
@@ -1814,6 +1816,7 @@ function analyzeStepCall(
   if (optionsArg && Node.isObjectLiteralExpression(optionsArg)) {
     const options = extractStepOptions(optionsArg);
     if (options.key) stepNode.key = options.key;
+    if (options.keyText) stepNode.keyText = options.keyText;
     if (options.description) stepNode.description = options.description;
     if (options.markdown) stepNode.markdown = options.markdown;
     if (options.retry) stepNode.retry = options.retry;
@@ -1975,6 +1978,7 @@ function analyzeStepRetryCall(
     stepNode.retry = extractRetryConfig(args[2]);
     const options = extractStepOptions(args[2]);
     if (options.key) stepNode.key = options.key;
+    if (options.keyText) stepNode.keyText = options.keyText;
     if (options.dep) stepNode.depSource = options.dep;
     if (options.errors) {
       stepNode.errors = options.errors;
@@ -2062,6 +2066,7 @@ function analyzeStepTimeoutCall(
     stepNode.timeout = extractTimeoutConfig(args[2]);
     const options = extractStepOptions(args[2]);
     if (options.key) stepNode.key = options.key;
+    if (options.keyText) stepNode.keyText = options.keyText;
     if (options.dep) stepNode.depSource = options.dep;
     if (options.intent) stepNode.intent = options.intent;
     if (options.domain) stepNode.domain = options.domain;
@@ -2137,6 +2142,7 @@ function analyzeStepTryCall(
   if (args[2] && Node.isObjectLiteralExpression(args[2])) {
     const options = extractStepOptions(args[2]);
     if (options.key) stepNode.key = options.key;
+    if (options.keyText) stepNode.keyText = options.keyText;
     if (options.dep) stepNode.depSource = options.dep;
     if (options.intent) stepNode.intent = options.intent;
     if (options.domain) stepNode.domain = options.domain;
@@ -2212,6 +2218,7 @@ function analyzeStepFromResultCall(
   if (args[2] && Node.isObjectLiteralExpression(args[2])) {
     const options = extractStepOptions(args[2]);
     if (options.key) stepNode.key = options.key;
+    if (options.keyText) stepNode.keyText = options.keyText;
     if (options.dep) stepNode.depSource = options.dep;
     if (options.intent) stepNode.intent = options.intent;
     if (options.domain) stepNode.domain = options.domain;
@@ -2252,7 +2259,8 @@ function analyzeCollectedOperation(
   warnings: AnalysisWarning[],
   stats: AnalysisStats,
   sagaContext: SagaContext,
-  context: AnalysisContext
+  context: AnalysisContext,
+  groupKey?: { key: string; text: string }
 ): StaticFlowNode | undefined {
   const { Node } = loadTsMorph();
   if (Node.isSpreadAssignment(prop)) return undefined;
@@ -2271,6 +2279,11 @@ function analyzeCollectedOperation(
   else stats.totalSteps++;
   step.stepId = `${groupName}.${key}`;
   step.name = key;
+  // The runtime checkpoints each operation under `${groupKey}.${key}` when the group has a key.
+  if (groupKey) {
+    step.key = groupKey.key === "<dynamic>" ? "<dynamic>" : `${groupKey.key}.${key}`;
+    step.keyText = `${groupKey.text}.${key}`;
+  }
   step.errors = [];
   step.errorsSource = "explicit";
   step.collectedErrors = errorNamesOfFunction(fn);
@@ -2322,9 +2335,13 @@ function analyzeParallelCall(
     const props = operationsNode.getProperties();
     if (mode === "allSettled") {
       parallelNode.collectsErrors = true;
+      const keyProp = args[2] && Node.isObjectLiteralExpression(args[2]) ? args[2].getProperty("key") : undefined;
+      const keyInit = keyProp && Node.isPropertyAssignment(keyProp) ? keyProp.getInitializer() : undefined;
+      const groupKey =
+        keyInit && keyInit.getText() !== "undefined" ? { key: extractStringValue(keyInit), text: keyInit.getText() } : undefined;
       for (const prop of props) {
         const child = analyzeCollectedOperation(
-          prop, parallelNode.name, opts, warnings, stats, sagaContext, context
+          prop, parallelNode.name, opts, warnings, stats, sagaContext, context, groupKey
         );
         if (child) parallelNode.children.push(child);
       }

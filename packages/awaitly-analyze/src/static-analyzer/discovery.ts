@@ -38,6 +38,8 @@ export interface WorkflowCallInfo {
    * it is only a candidate until an invocation passes an anonymous callback.
    */
   unnamedTrace?: UnnamedTraceForm;
+  /** Started by awaitly/durable's `durable.run`: completed steps are restored by id on resume. */
+  durable?: true;
 }
 
 /**
@@ -443,6 +445,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
           variableDeclaration: undefined,
           source: "run",
           ...(unnamedForm ? { unnamedTrace: unnamedForm } : {}),
+          ...(isDurableRunCall ? { durable: true as const } : {}),
         });
       }
     }

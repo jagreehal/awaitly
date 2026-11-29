@@ -64,6 +64,8 @@ describe('spine cross-surface parity', () => {
       'workflow-unreadable-condition',
       'workflow-unreadable-iterable',
       'workflow-unnamed-trace',
+      'step-timeout-signal',
+      'step-retry-predicate',
     ]);
     expectSetEqual(analyzerCodes, expectedAnalyzerCodes, 'analyzer strict codes');
   });

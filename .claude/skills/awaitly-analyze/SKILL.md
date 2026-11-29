@@ -175,6 +175,8 @@ For options (direction, showDataFlow, etc.), consult package types (`MermaidOpti
 - `validateStrict(ir, options)` returns a validation result; use `formatDiagnostics(result)` for human-readable output.
 - **Invariant:** Strict mode expects step calls to use a **string as the first argument** (ID or name). Legacy `step(fn, opts)` or missing step IDs trigger diagnostics. For full rule list and options, consult package types (`StrictValidationResult`, `StrictRule`).
 - `unnamed-trace` (slug `workflow-unnamed-trace`) warns when a workflow's OpenTelemetry span will be a bare `run`: `const checkout = createWorkflow(deps)` or an inline `run()` callback with no `workflowName`. `ir.root.unnamedTrace` holds the call form to name, and the diagnostic's `fix` gives the exact call. Runs with `telemetry: false` stay quiet.
+- `timeout-without-signal` (slug `step-timeout-signal`) warns when a step retries after a timeout without `signal: true`; `retry-without-predicate` (slug `step-retry-predicate`) warns when a retry has no `retryIf`/`shouldRetry`.
+- `ir.root.durable` is `true` for `durable.run` workflows.
 
 ---
 
