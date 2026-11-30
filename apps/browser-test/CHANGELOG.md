@@ -1,5 +1,13 @@
 # browser-test
 
+## 0.3.32
+
+### Patch Changes
+
+- Updated dependencies [c41edaa]
+  - awaitly@7.4.0
+  - awaitly-visualizer@41.0.0
+
 ## 0.3.31
 
 ### Patch Changes
