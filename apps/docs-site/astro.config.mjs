@@ -94,6 +94,7 @@ export default defineConfig({
             { label: 'Result Types', slug: 'foundations/result-types' },
             { label: 'Workflows', slug: 'foundations/workflows' },
             { label: 'Steps', slug: 'foundations/step' },
+            { label: 'Wiring Dependencies', slug: 'foundations/wiring-dependencies' },
             { label: 'Policies (retry, timeout, fallback)', slug: 'advanced/policies' },
             { label: 'Loops and Early Returns', slug: 'foundations/loops-and-early-returns' },
             { label: 'Control Flow', slug: 'foundations/control-flow' },

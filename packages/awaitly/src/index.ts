@@ -240,3 +240,12 @@ export * from "./slugs";
 // import. Primitive-only consumers still tree-shake to a few KB; the
 // zero-tree-shaking size guarantee lives on `awaitly/result`.
 export * from "./workflow-entry";
+// Service construction: Layer.empty.add({...}).build(deps). Tree-shakes when unused.
+export {
+  Layer,
+  type Built as LayerBuilt,
+  type LayerCleanupError,
+  type LayerError,
+  type LayerScope,
+  type LayerThrewError,
+} from "./layer";

@@ -294,6 +294,10 @@ npx awaitly-analyze ./workflow.ts --suffix=diagram  # Adjacent file name: <basen
 npx awaitly-analyze ./workflow.ts --html          # Generate interactive HTML
 npx awaitly-analyze ./workflow.ts --write-dsl    # Write .awaitly/dsl/ folder
 
+# Service graph of Layer.empty.add(...) chains
+npx awaitly-analyze ./app.ts --services                # Mermaid: one box per .add() group, build() inputs as databases
+npx awaitly-analyze ./app.ts --services --format=json  # { services, external }
+
 # Diff: two local files
 npx awaitly-analyze --diff v1.ts v2.ts
 

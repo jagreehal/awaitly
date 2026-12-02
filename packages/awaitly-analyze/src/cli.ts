@@ -72,6 +72,7 @@ interface CliOptions {
   trace: string;
   dev: boolean;
   devPort: number;
+  services: boolean;
 }
 
 function printHelp(): void {
@@ -125,6 +126,7 @@ Options:
   --test-runner=<runner> Test runner: vitest (default), jest, or mocha
   --errors / --no-errors Show error nodes in diagrams (default: on)
   --doctor              Print strict diagnostics with concrete fix guidance
+  --services            Print the service graph of Layer.empty.add(...) chains (mermaid or --format=json)
   --assert-diagrammable Exit non-zero if any workflow's diagram is not fully
                         deterministic (CI gate); pairs with --format=json
   --trace=<file.json>   Overlay recorded runs onto the diagram. Takes a JSON array
@@ -191,6 +193,7 @@ export function parseArgs(args: string[]): CliOptions {
     trace: "",
     dev: false,
     devPort: 4747,
+    services: false,
   };
 
   for (const arg of args) {
@@ -280,6 +283,8 @@ export function parseArgs(args: string[]): CliOptions {
       }
     } else if (arg === "--errors" || arg === "--no-errors") {
       options.errors = arg === "--errors";
+    } else if (arg === "--services") {
+      options.services = true;
     } else if (arg === "--doctor") {
       options.doctor = true;
     } else if (arg === "--assert-diagrammable") {
@@ -685,6 +690,15 @@ function shouldUseRailway(options: CliOptions, ir: import("./types").StaticWorkf
 }
 
 function runAnalysis(options: CliOptions, filePath: string): void {
+  if (options.services) {
+    const graph = analyzeServiceGraphFile(filePath);
+    if (graph.services.length === 0) {
+      console.error(`Error: no Layer.empty.add(...) services found in ${options.filePath}`);
+      process.exit(1);
+    }
+    console.log(options.format === "json" ? JSON.stringify(graph, null, 2) : renderServiceGraphMermaid(graph));
+    return;
+  }
   try {
     const workflows = analyze(filePath).all();
 
@@ -938,6 +952,7 @@ function runAnalysis(options: CliOptions, filePath: string): void {
 
 import type { StaticFlowNode, StaticWorkflowIR, StaticWorkflowNode } from "./types";
 import { getStaticChildren } from "./types";
+import { analyzeServiceGraphFile, renderServiceGraphMermaid } from "./service-graph";
 
 function toGeneratedTypeName(workflowName: string): string {
   const sanitized = workflowName.replace(/[^A-Za-z0-9_$]+/g, "_").replace(/^_+|_+$/g, "");
