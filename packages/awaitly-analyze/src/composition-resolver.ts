@@ -102,6 +102,7 @@ const DEFAULT_OPTIONS: Required<CompositionResolverOptions> = {
   baseDir: process.cwd(),
   inlineResolved: false,
   additionalFiles: [],
+  fileName: "workflow.ts",
 };
 
 // =============================================================================

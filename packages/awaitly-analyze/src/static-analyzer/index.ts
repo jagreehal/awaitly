@@ -101,6 +101,7 @@ const DEFAULT_OPTIONS: Required<AnalyzerOptions> = {
   includeLocations: true,
   assumeImported: false,
   detect: "all",
+  fileName: "workflow.ts",
 };
 
 // =============================================================================
@@ -307,7 +308,7 @@ export function analyzeWorkflowSource(
     },
   });
 
-  const sourceFile = project.createSourceFile("workflow.ts", sourceCode);
+  const sourceFile = project.createSourceFile(opts.fileName?.endsWith(".tsx") ? "workflow.tsx" : "workflow.ts", sourceCode);
 
   // Find workflow calls
   const workflows = findWorkflowCalls(sourceFile, opts);

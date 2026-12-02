@@ -70,6 +70,38 @@ describe("review", () => {
     expect(markdown).toContain("- save");
   });
 
+  it("reports a step that is no longer awaited as a new finding", () => {
+    write("src/checkout.ts", workflow(["load", "save", "notify"]).replace("await step('notify'", "step('notify'"));
+    const report = buildReview({ base: "HEAD", cwd });
+    expect(report.newFindings).toEqual([
+      expect.objectContaining({ file: "src/checkout.ts", rule: "discarded-step", severity: "error" }),
+    ]);
+    expect(report.risk).toBe("high");
+    expect(report.changed).toBe(true);
+  });
+
+  it("does not report an error-path finding the base already had", () => {
+    write("src/checkout.ts", workflow(["load", "save", "notify"]).replace("await step('notify'", "step('notify'"));
+    commit();
+    write("src/checkout.ts", workflow(["load", "save", "notify", "audit"]).replace("await step('notify'", "step('notify'"));
+    const report = buildReview({ base: "HEAD", cwd });
+    expect(report.newFindings).toEqual([]);
+  });
+
+  it("compares from the merge base, so commits that landed on base after the branch are not part of the change", () => {
+    git("branch", "-M", "main");
+    git("checkout", "-q", "-b", "feature");
+    write("src/util.ts", "export const run = (f: () => void) => f();\n");
+    commit();
+    git("checkout", "-q", "main");
+    write("src/checkout.ts", workflow(["load", "notify"]));
+    commit();
+    const report = buildReview({ base: "main", head: "feature", cwd });
+    expect(report.regressions).toEqual([]);
+    expect(report.changed).toBe(false);
+    expect(report.base).toBe("main");
+  });
+
   it("treats an added step as low risk", () => {
     write("src/checkout.ts", workflow(["load", "save", "notify", "audit"]));
     const report = buildReview({ base: "HEAD", cwd });

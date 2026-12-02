@@ -1,8 +1,8 @@
 name: 'awaitly review'
 description: >-
   Reviews the awaitly workflows a pull request touched: structural diff per workflow,
-  regressions, new doctor findings, railway diagrams and a merge-risk verdict, posted
-  as one sticky PR comment and the job summary.
+  regressions, new findings (doctor rules and lost step errors), railway diagrams and a
+  merge-risk verdict, posted as one sticky PR comment and the job summary.
 author: 'Jag Reehal'
 branding:
   icon: 'git-pull-request'
@@ -21,11 +21,17 @@ inputs:
   comment:
     description: 'Post (and keep updating) one review comment on the pull request.'
     default: 'true'
+  comment-on:
+    description: 'Lowest merge risk that gets a PR comment: low, moderate or high. A PR that changes no workflow gets none, and an earlier comment is removed. The job summary always has the report.'
+    default: 'low'
   annotations:
-    description: 'Annotate new doctor findings inline in the Files changed tab.'
+    description: 'Annotate new findings inline in the Files changed tab.'
     default: 'true'
+  fail-on:
+    description: 'Fail the job at this merge risk or above: never, moderate or high.'
+    default: 'never'
   fail-on-regression:
-    description: 'Fail the job when merge risk is high (a structural regression or a new doctor error).'
+    description: 'Same as fail-on: high.'
     default: 'false'
   include-tests:
     description: 'Also review *.test.ts / *.spec.ts files, for projects whose workflows live in their tests.'
@@ -44,6 +50,9 @@ outputs:
   risk:
     description: 'Merge risk: low, moderate or high.'
     value: ${{ steps.review.outputs.risk }}
+  changed:
+    description: 'Whether the PR changed a workflow or added a regression, finding or dep impact.'
+    value: ${{ steps.review.outputs.changed }}
   report:
     description: 'Path of the markdown report.'
     value: ${{ steps.review.outputs.report }}
@@ -67,8 +76,11 @@ runs:
         case "$base" in ''|0000000000000000000000000000000000000000) base=HEAD~1; git fetch --no-tags --deepen=1 origin 2>/dev/null || true ;; esac
         node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)' \
           || { echo "::error::awaitly-analyze needs Node 22+; add actions/setup-node with node-version: 22 before this step"; exit 1; }
-        # A shallow checkout has neither side; fetch just those commits.
-        git fetch --no-tags --depth=1 origin "$base" "$head" 2>/dev/null || true
+        # The review starts at the merge base of base and head, which needs history a default checkout lacks.
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          git fetch --no-tags --unshallow origin 2>/dev/null || true
+        fi
+        git fetch --no-tags origin "$base" "$head" 2>/dev/null || true
         echo "base=$base" >> "$GITHUB_OUTPUT"
         echo "head=$head" >> "$GITHUB_OUTPUT"
 
@@ -80,19 +92,29 @@ runs:
         PATHS: ${{ inputs.path }}
         INCLUDE_TESTS: ${{ inputs.include-tests == 'true' && '--include-tests' || '' }}
         DIAGRAMS: ${{ inputs.diagrams }}
+        COMMENT_ON: ${{ inputs.comment-on }}
+        FAIL_ON: ${{ inputs.fail-on-regression == 'true' && 'high' || inputs.fail-on }}
         BASE: ${{ steps.refs.outputs.base }}
         HEAD: ${{ steps.refs.outputs.head }}
       run: |
         set -euo pipefail
+        case "$COMMENT_ON" in low|moderate|high) ;; *) echo "::error::comment-on must be low, moderate or high"; exit 1 ;; esac
+        case "$FAIL_ON" in never|moderate|high) ;; *) echo "::error::fail-on must be never, moderate or high"; exit 1 ;; esac
         out="$RUNNER_TEMP/awaitly-review"
         mkdir -p "$out"
         # shellcheck disable=SC2086
         $CLI review $PATHS $INCLUDE_TESTS --diagrams "$DIAGRAMS" --base "$BASE" --head "$HEAD" --format json -o "$out/review.json"
         jq -r .markdown "$out/review.json" > "$out/review.md"
-        cat "$out/review.md" >> "$GITHUB_STEP_SUMMARY"
-        echo "risk=$(jq -r .risk "$out/review.json")" >> "$GITHUB_OUTPUT"
-        echo "report=$out/review.md" >> "$GITHUB_OUTPUT"
-        echo "dir=$out" >> "$GITHUB_OUTPUT"
+        jq -r 'if .changed then .markdown else "awaitly review: no workflow changes." end' "$out/review.json" >> "$GITHUB_STEP_SUMMARY"
+        at_least() { jq -r --arg at "$1" '{"low": 1, "moderate": 2, "high": 3} as $r | .changed and $r[.risk] >= ($r[$at] // 9)' "$out/review.json"; }
+        {
+          echo "risk=$(jq -r .risk "$out/review.json")"
+          echo "changed=$(jq -r .changed "$out/review.json")"
+          echo "report=$out/review.md"
+          echo "dir=$out"
+          echo "comment=$(at_least "$COMMENT_ON")"
+          echo "fail=$(at_least "$FAIL_ON")"
+        } >> "$GITHUB_OUTPUT"
 
     - name: Annotate new findings
       if: inputs.annotations == 'true'
@@ -108,12 +130,13 @@ runs:
           | "::\(if .severity == "error" then "error" else "warning" end) file=\(.file | prop),line=\(.line),title=\("awaitly-analyze " + .rule | prop)::\(.message | msg)"
         ' "$DIR/review.json"
 
-    - name: Post review comment
+    - name: Update review comment
       if: inputs.comment == 'true' && github.event.pull_request
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         REPORT: ${{ steps.review.outputs.report }}
+        WANTED: ${{ steps.review.outputs.comment }}
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
       run: |
@@ -123,18 +146,23 @@ runs:
           --jq "map(select(.body | startswith(\"$marker\"))) | .[].id" || true) | head -n1)
         # A fork PR's token is read-only: the summary and annotations still land,
         # so a comment that cannot be posted is a warning, not a failed review.
-        post() {
-          if [ -n "$existing" ]; then
+        update() {
+          if [ "$WANTED" = true ] && [ -n "$existing" ]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@"$REPORT" --silent
-          else
+          elif [ "$WANTED" = true ]; then
             gh api "repos/$REPO/issues/$PR/comments" -F body=@"$REPORT" --silent
+          elif [ -n "$existing" ]; then
+            # The PR no longer meets comment-on, so the old comment describes code that is gone.
+            gh api -X DELETE "repos/$REPO/issues/comments/$existing" --silent
           fi
         }
-        post || echo "::warning::awaitly-analyze could not post the review comment (read-only token? fork PR?). The report is in the job summary."
+        update || echo "::warning::awaitly-analyze could not update the review comment (read-only token? fork PR?). The report is in the job summary."
 
     - name: Gate
-      if: inputs.fail-on-regression == 'true' && steps.review.outputs.risk == 'high'
+      if: steps.review.outputs.fail == 'true'
       shell: bash
+      env:
+        RISK: ${{ steps.review.outputs.risk }}
       run: |
-        echo "::error::awaitly-analyze: merge risk is high (see the review comment or job summary)"
+        echo "::error::awaitly-analyze: merge risk is $RISK (see the review comment or job summary)"
         exit 1

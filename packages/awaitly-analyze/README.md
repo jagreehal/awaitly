@@ -65,7 +65,7 @@ awaitly-analyze ./src/workflows/checkout.ts --trace=./run-events.json
 # Production runs from OpenTelemetry (OTLP JSON or Tempo) as autovisualizer counts
 awaitly-analyze ./src/workflows/checkout.ts --format=xstate --trace=./tempo-traces.json
 
-# Review every workflow your branch changed: diff, regressions, new doctor findings, railway diagrams
+# Review every workflow your branch changed: diff, regressions, new findings, railway diagrams
 awaitly-analyze review --base origin/main src/
 ```
 
