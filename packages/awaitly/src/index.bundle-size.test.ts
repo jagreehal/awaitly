@@ -62,6 +62,12 @@ describe("bundle budgets", () => {
     expect(minifiedSize(importProbe(rootDist, ["ok", "err", "isOk", "isErr"]))).toBeLessThan(6_000);
   }, ESBUILD_TIMEOUT_MS);
 
+  it("keeps Layer small and out of bundles that don't import it", () => {
+    if (!built()) return;
+    // Layer pulls in only Result helpers; the primitives budget above proves it is dropped when unused.
+    expect(minifiedSize(importProbe(rootDist, ["Layer"]))).toBeLessThan(6_000);
+  }, ESBUILD_TIMEOUT_MS);
+
   it("keeps automatically instrumented run + policies within the engine ceiling", () => {
     if (!built()) return;
     // The pre-OTel ceiling was 40 KB. The OpenTelemetry API and awaitly's

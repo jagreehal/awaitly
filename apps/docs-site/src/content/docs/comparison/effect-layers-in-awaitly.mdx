@@ -8,6 +8,10 @@ import { Aside } from '@astrojs/starlight/components';
 
 **Short answer: no.** Layers are an abstraction over something simpler: passing a typed object as a parameter. awaitly uses that primitive directly, and this page shows how.
 
+<Aside type="note" title="Building the services themselves">
+This page is about passing deps to workflows. For building them at startup, with typed startup failures, ordered cleanup and a service-graph diagram, see [Wiring Dependencies](foundations/wiring-dependencies/).
+</Aside>
+
 <Aside type="tip" title="One rule">
 Pass whatever object matches the shape your workflow expects, whenever you want: at construction time, via `withDeps(...)`, at execution time, per request, or from a composition root. You can **override deps at run time** with `workflow.run(fn, { deps: { ... } })`, same workflow instance, different deps for that run (great for tests). TypeScript enforces the shape.
 </Aside>

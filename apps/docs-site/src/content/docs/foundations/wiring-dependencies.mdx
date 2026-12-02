@@ -1,0 +1,146 @@
+---
+title: Wiring Dependencies
+description: Build the services your workflows use, with plain functions or with Layer when you need typed startup failures, cleanup and a diagram
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Workflows take their dependencies as an object. You build that object once, when your
+app starts: open the database pool, create the services that use it, and hand them to your workflows.
+
+## Start with a plain function
+
+For most apps, a function is all you need:
+
+```typescript
+function makeDeps({ db }: { db: Db }) {
+  const tracks = createTracks({ db });
+  const users = createUsers({ tracks });
+  return { tracks, users };
+}
+
+const deps = makeDeps({ db: new Pool(config) });
+await run({ getUser: deps.users.getUser }, async (s) => s.getUser(id));
+```
+
+TypeScript already checks it: forget `db` and it doesn't compile; use `tracks` before you create it and it
+doesn't compile either. Keep this until you need one of the three things below.
+
+## When to use Layer
+
+Use `Layer` when startup needs more than a function call:
+
+- **Startup can fail with a typed error.** A service can return `err(...)` while it starts (the cache is down,
+  a config value is invalid), and `build()` returns that error in its `Result`.
+- **Things need closing.** Services register cleanup, and `close()` runs it in the right order. A failed
+  startup cleans up what it already built.
+- **You want to see how services connect.** `awaitly-analyze --services` draws the graph from your source.
+
+## Building services with Layer
+
+Each service is a plain factory: a function that takes its dependencies as an object and returns the
+service. Factories don't import anything from awaitly.
+
+```typescript
+import { Layer, ok, err, type AsyncResult, type LayerScope } from 'awaitly';
+
+const createTracks = ({ db }: { db: Db }) => ({
+  save: async (title: string) => { /* ... */ },
+});
+
+const createUsers = async (
+  { tracks, cache }: { tracks: Tracks; cache: Cache },
+  scope: LayerScope,
+): AsyncResult<Users, { type: 'CACHE_UNAVAILABLE' }> => {
+  if (!(await cache.ping())) return err({ type: 'CACHE_UNAVAILABLE' });
+  const users = makeUsers(tracks, cache);
+  scope.onClose(() => users.flush());
+  return ok(users);
+};
+
+const createBilling = ({ stripe }: { stripe: Stripe }) => ({ /* ... */ });
+
+const app = Layer.empty
+  .add({ tracks: createTracks })                        // group 1
+  .add({ users: createUsers, billing: createBilling }); // group 2: built at the same time
+
+const built = await app.build({ db, cache, stripe });
+if (!built.ok) {
+  // built.error: { type: 'CACHE_UNAVAILABLE' } | LayerError
+  throw new Error('startup failed');
+}
+const { users, billing, close } = built.value;
+```
+
+`build()` asks for what no group provides: here `db`, `cache` and `stripe`. `tracks` is built by
+group 1, so you don't pass it.
+
+### What each group can see
+
+A group sees what you pass to `build()` plus everything from **earlier** groups. It never sees its own group
+or a later one, so the order you write is the order things are built. Put a service in a later `.add()` if
+it needs something from the same group.
+
+The compiler enforces this at the `.add()` that breaks it:
+
+| Mistake | Error, at that `.add()` |
+|---|---|
+| A service is added after one that needs it | `service "tracks" is needed by an earlier group; add it before its consumer` |
+| A service needs another from its own group | `service "users" needs "tracks" from its own group; add "tracks" in an earlier .add()` |
+| A name is used twice | `service "tracks" is already added` |
+| An earlier service's type doesn't match what a factory declares | `service "tracks" does not match the type its consumers declare` |
+| A service is called `close` | `"close" is reserved` |
+
+`build()` reports a missing outside dependency: `Property 'cache' is missing`.
+
+<Aside type="note" title="Grouping is a decision">
+Services in one group start concurrently, and each `.add()` waits for the previous group to finish. Put
+services that don't depend on each other in the same group; a slow service delays every later group.
+</Aside>
+
+### Startup, failure and cleanup
+
+- **Startup:** groups run in order; services in a group run concurrently. Every factory receives a frozen
+  object, so a factory can't change what later groups see.
+- **Failure:** a factory that throws becomes `{ type: 'LAYER_THREW', service, cause }`. A factory that
+  returns `err(...)` keeps its typed error. If several services in a group fail, the first by key order is
+  returned. Every service in the failing group finishes first, so `Layer` can clean up everything it opened.
+- **Cleanup order:** later groups close before earlier ones. Within a group, services close in reverse key
+  order, and each service's `onClose` callbacks run in reverse of how it registered them. Every callback
+  runs even when some throw.
+- **`close()`** returns a `Result` and never throws. If a callback failed you get
+  `{ type: 'LAYER_CLEANUP_FAILED', errors }`. Calling it twice waits for the same run.
+- **A failed startup whose cleanup also fails** returns the startup error, with the
+  `LAYER_CLEANUP_FAILED` error on the result's `cause`.
+
+`.add()` never changes a layer; it returns a new one. Every `build()` creates fresh services, so one layer can
+build a production set and a test set side by side.
+
+## Using built services in workflows
+
+Built services are plain objects with ordinary async functions, so they go straight into `run` or
+`createWorkflow`. Error inference works as usual:
+
+```typescript
+const result = await run({ getUser: users.getUser }, async (s) => s.getUser(id));
+```
+
+## Testing
+
+Factories are plain functions, so you test them with fakes: `createUsers({ tracks: fakeTracks, cache: fakeCache }, scope)`.
+To test a workflow, pass fakes to `run` or use `.withDeps()`, as you would without Layer.
+
+## Seeing the graph
+
+```bash
+npx awaitly-analyze src/app.ts --services
+```
+
+This prints a Mermaid diagram with one box per group and an arrow for each dependency. Outside dependencies
+(what `build()` asks for) appear as databases. Add `--format=json` for the raw graph.
+
+## Compared with Effect layers
+
+`Layer` gives you typed requirements, typed startup failures and ordered cleanup, from plain functions with no
+tags or generators. Unlike Effect, requirements stop at `build()`: workflows receive ordinary functions.
+See [Effect-style Layers in awaitly](comparison/effect-layers-in-awaitly/) for the broader comparison.

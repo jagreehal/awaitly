@@ -1226,7 +1226,7 @@ function renderUnknownNode(
 // =============================================================================
 
 /** `keepBrackets` is for quoted labels (stadium nodes), where `{i}` stays readable. */
-function escapeLabel(label: string, keepBrackets = false): string {
+export function escapeLabel(label: string, keepBrackets = false): string {
   const escaped = label
     .replace(/\\n/g, " ")
     .replace(/\r?\n/g, " ")

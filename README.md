@@ -741,6 +741,7 @@ You have the foundation. Pick one:
 ## Advanced Features (when you need them)
 
 - **Retries / timeouts / backoff** → [Reliability guide](https://jagreehal.github.io/awaitly/advanced/policies/)
+- **Building services at startup (typed failures, cleanup, service graph)** → [Wiring Dependencies](https://jagreehal.github.io/awaitly/foundations/wiring-dependencies/)
 - **Step caching with keys** → [Caching guide](https://jagreehal.github.io/awaitly/guides/caching/)
 - **Save & resume** → [Persistence guide](https://jagreehal.github.io/awaitly/guides/persistence/)
 - **Human-in-the-loop approvals** → [HITL guide](https://jagreehal.github.io/awaitly/guides/human-in-loop/)

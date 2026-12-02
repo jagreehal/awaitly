@@ -396,6 +396,13 @@ const result = await durable.run(deps, async ({ step, deps: d }) => {
 Persist entity status for what other systems query. Leave step-level progress
 on the execution rather than adding `*-ING` statuses to the entity.
 
+### Use `Layer.empty.add({...}).build(infra)` when:
+- Building the deps themselves at startup can fail with a typed error
+- Services hold resources that need ordered cleanup (`scope.onClose`, then `built.value.close()`)
+- You want the service graph: `awaitly-analyze file.ts --services`
+
+A plain `makeDeps()` function is fine otherwise. Factories are plain `(deps, scope) => service`; each `.add()` group sees `build()` deps plus earlier groups only. Built services go into `run()` / `createWorkflow()` as ordinary deps.
+
 **Deps and throwing:** Prefer deps that return Results and never throw. If you can't control a dep (e.g. third-party), wrap it with `step.try()` or convert at the boundary.
 
 ---

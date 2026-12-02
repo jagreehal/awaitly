@@ -90,6 +90,7 @@ The same review runs on pull requests as a GitHub Action (`uses: jagreehal/await
 | `--doctor` | - | Print strict diagnostics with fix suggestions (includes the diagrammability verdict) |
 | `--assert-diagrammable` | - | Exit non-zero if any workflow's diagram is not fully deterministic (CI gate) |
 | `--trace=<file.json>` | - | Overlay recorded runs onto the diagram. Takes a JSON array of workflow events, or OpenTelemetry spans (OTLP JSON, or traces from Tempo). With `--format=xstate`, outputs `{ definition, counts }` for `<auto-visualizer>` |
+| `--services` | - | Print the service graph of `Layer.empty.add(...)` chains: one box per group, `build()` inputs as databases. Use `--format=json` for the raw graph |
 | `--help`, `-h` | - | Show help message |
 
 ### Output File Naming

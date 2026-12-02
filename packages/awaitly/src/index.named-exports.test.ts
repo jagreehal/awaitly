@@ -62,6 +62,11 @@ describe("canonical root exports", () => {
     expect(typeof root.createCache).toBe("function");
   });
 
+  it("exports Layer for service construction", () => {
+    expect(typeof root.Layer.empty.add).toBe("function");
+    expect(typeof root.Layer.empty.build).toBe("function");
+  });
+
   it("does not export the removed dialects", () => {
     const removed = ["Awaitly", "pipe", "flow", "compose", "identity", "R"];
     for (const name of removed) {

@@ -27,7 +27,6 @@ import durableNoNondeterminism from './rules/durable-no-nondeterminism.js';
 import durableContextScope from './rules/durable-context-scope.js';
 import durableCallbackTimeout from './rules/durable-callback-timeout.js';
 import durableNoStepClosureMutation from './rules/durable-no-step-closure-mutation.js';
-
 // Canonical slug-native rule names. No legacy aliases — the rename is a
 // breaking change accompanying the AI-DX slug spine.
 const rules = {
