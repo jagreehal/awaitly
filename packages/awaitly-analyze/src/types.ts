@@ -646,6 +646,8 @@ export interface AnalysisStats {
  * Options for the static analyzer.
  */
 export interface AnalyzerOptions {
+  /** Name of the file the source came from; a `.tsx` name parses JSX */
+  fileName?: string;
   /** Path to tsconfig.json (optional, will use default if not provided) */
   tsConfigPath?: string;
   /** Whether to resolve and inline referenced workflows */

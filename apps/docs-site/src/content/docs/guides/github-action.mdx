@@ -1,6 +1,6 @@
 ---
 title: GitHub Action
-description: Review every awaitly workflow a pull request touched, with railway diagrams, regressions, new doctor findings and a merge-risk verdict in one PR comment.
+description: Review every awaitly workflow a pull request touched, with railway diagrams, regressions, new findings and a merge-risk verdict in one PR comment.
 ---
 
 import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
@@ -15,7 +15,7 @@ One comment, updated in place on every push:
 
 - **Merge risk**: 🟢 Low, 🟡 Moderate or 🔴 High, with the reason in one line.
 - **Walkthrough**: a table of every workflow the PR changed, with steps, error types and complexity before and after.
-- **Checks**: structural regressions, new doctor findings, new error types, changed deps, complexity.
+- **Checks**: structural regressions, new findings, new error types, changed deps, complexity.
 - **Railway diagram** for each changed workflow. GitHub renders it, open by default.
 - **Diff of steps** under each diagram: `+ refund`, `- getUser`.
 - **Prompt for AI agents**: every regression and finding with file and line, ready to paste into a coding agent.
@@ -25,7 +25,7 @@ The job summary carries the same report, and the *Files changed* tab gets a `::w
 ````markdown
 ## awaitly review
 
-**Merge risk:** 🔴 High · 1 structural regression, 1 new doctor warning
+**Merge risk:** 🔴 High · 1 structural regression, 1 new warning finding
 
 | File | Workflow | Change | Steps | Errors | Complexity |
 |---|---|---|---|---|---|
@@ -36,7 +36,7 @@ The job summary carries the same report, and the *Files changed* tab gets a `::w
 | Check | Result | Details |
 |---|---|---|
 | Structural regressions | ❌ | `payOrder`: step `getUser` removed |
-| New doctor findings | ⚠️ | ⚠️ `src/orders.ts:11` unlabelled-conditional: Conditional containing steps should use step.if() for stable IDs |
+| New findings | ⚠️ | ⚠️ `src/orders.ts:11` unlabelled-conditional: Conditional containing steps should use step.if() for stable IDs |
 | New error types | ✅ | none |
 | Complexity | ✅ | within thresholds |
 
@@ -119,14 +119,22 @@ Every input has a working default.
 | `base` | PR base, or the previous commit on `push` | Ref the change is compared against |
 | `head` | PR head, or `HEAD` | Ref holding the change |
 | `comment` | `true` | Post and keep updating the sticky PR comment |
+| `comment-on` | `low` | Lowest merge risk that gets a comment: `low`, `moderate` or `high` |
 | `annotations` | `true` | Emit `::warning` / `::error` annotations for new findings |
-| `fail-on-regression` | `false` | Fail the job when merge risk is **high** |
+| `fail-on` | `never` | Fail the job at this merge risk or above: `never`, `moderate` or `high` |
+| `fail-on-regression` | `false` | Same as `fail-on: high` |
 | `include-tests` | `false` | Also review `*.test.ts` / `*.spec.ts` files |
 | `diagrams` | `open` | Railway diagrams in the comment: `open` or `collapsed` |
 | `cli` | `npx -y -p awaitly-analyze@0 awaitly-analyze` | Command that runs the analyzer |
 | `github-token` | `github.token` | Token used to post the comment |
 
-Outputs: `risk` (`low` \| `moderate` \| `high`) and `report` (path of the markdown file).
+Outputs: `risk` (`low` \| `moderate` \| `high`), `changed` (`true` when the PR changed a workflow or added a regression, finding or dep impact) and `report` (path of the markdown file).
+
+### Quiet on PRs that change no workflow
+
+A PR that leaves every workflow as it was gets no comment, and the job summary gets one line. When a later push removes the last workflow change, the action deletes its earlier comment. Raise `comment-on` to `moderate` to comment only when there is something to check.
+
+The review compares from the merge base of `base` and `head`, so commits that landed on `main` after the branch started stay out of the report. The action fetches the history it needs for that.
 
 ### Versions and pinning
 
@@ -184,10 +192,10 @@ Turn on the gate, then add **awaitly review** to the branch protection rules for
 - uses: jagreehal/awaitly@analyze-v0
   with:
     path: src
-    fail-on-regression: true
+    fail-on: high
 ```
 
-The job fails only on **high** risk: a structural regression or a new doctor *error*. Warnings and complexity show in the report without blocking.
+The job fails only on **high** risk: a structural regression or a new finding with severity *error*. Warnings and complexity show in the report without blocking. Use `fail-on: moderate` to block on warnings too.
 
 To decide for yourself, branch on the output:
 
@@ -219,11 +227,29 @@ on:
 
 | Risk | When |
 |---|---|
-| 🔴 **High** | A structural regression, or a new doctor finding with severity `error` |
-| 🟡 **Moderate** | A new doctor `warning`, a workflow that calls a function the change edited in another file, or a workflow whose cyclomatic complexity rose past the warning threshold (10) |
+| 🔴 **High** | A structural regression, or a new finding with severity `error` |
+| 🟡 **Moderate** | A new `warning` finding, a workflow that calls a function the change edited in another file, or a workflow whose cyclomatic complexity rose past the warning threshold (10) |
 | 🟢 **Low** | Everything else, including any number of additions |
 
-The review runs the doctor on both sides of each file and reports only findings the change introduced. A finding that moved lines stays out of the report.
+The review checks both sides of each file and reports only findings the change introduced. A finding that moved lines stays out of the report.
+
+## Findings
+
+The review runs the doctor rules from `--doctor` plus three rules for step errors that never reach the workflow result:
+
+| Rule | Severity | Flags |
+|---|---|---|
+| `discarded-step` | error | A step promise that nothing awaits: `step('notify', ...)` on its own line, `void step(...)`, or a promise stored in a variable, container or destructuring target that no later code awaits, returns or passes on. Its error never stops the workflow. |
+| `swallowed-step-error` | error | A `try/catch` around a step where some path through the catch neither rethrows nor runs a recovery step, or a `finally` that can `return` over the step's error. A returned `err(...)` counts as swallowing, since `run` wraps it in `ok`. Also a `.catch()` or `.then(onOk, onError)` handler on a step, anywhere along its promise chain, that doesn't rethrow or return `Promise.reject(...)`. A handler passed by name is read from this file; an imported one gets a warning to check by hand. |
+| `throw-in-workflow` | warning | A `throw` that reaches the caller as `UnexpectedError`, outside the typed errors. The review checks the workflow callback, step thunks, and `.then()`, `.catch()` and `.finally()` handlers on chains the workflow awaits, including functions passed by name. A `throw` inside `step.try` stays out, as does one that a `catch` or later handler takes without rethrowing. |
+
+```typescript
+// discarded-step: the run succeeds even when the email fails
+step('sendReceipt', () => deps.sendReceipt(order));
+
+// swallowed-step-error: a failed charge looks like success
+try { await step('charge', () => deps.charge(card)); } catch { log('charge failed'); }
+```
 
 ## Use it locally
 
@@ -243,9 +269,9 @@ npx awaitly-analyze review --base main --head HEAD --format json --fail-on-regre
 | Flag | Description |
 |---|---|
 | `[PATHSPEC...]` | Git pathspecs restricting the change set |
-| `--base <ref>` | Ref to compare against (default: `HEAD`) |
+| `--base <ref>` | Ref to compare against, from its merge base with head (default: `HEAD`) |
 | `--head <ref>` | Ref holding the change (default: the working tree) |
-| `--format markdown\|json` | JSON carries `files`, `regressions`, `newFindings`, `depImpacts`, `risk` and the rendered `markdown` |
+| `--format markdown\|json` | JSON carries `files`, `regressions`, `newFindings`, `depImpacts`, `risk`, `changed` and the rendered `markdown` |
 | `-o, --output <file>` | Write the report to a file |
 | `--fail-on-regression` | Exit 1 when merge risk is high |
 | `--include-tests` | Also review `*.test.ts` / `*.spec.ts` files |

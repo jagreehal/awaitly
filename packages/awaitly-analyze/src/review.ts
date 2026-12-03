@@ -20,6 +20,7 @@ import { diffWorkflows } from "./diff/diff-engine";
 import type { WorkflowDiff } from "./diff/types";
 import { calculateComplexity, DEFAULT_THRESHOLDS } from "./complexity";
 import { validateStrict, type StrictDiagnostic } from "./strict-diagnostics";
+import { errorPathFindings } from "./error-paths";
 import { renderRailwayMermaid } from "./output/railway";
 import { getStaticChildren, type StaticFlowNode, type StaticWorkflowIR } from "./types";
 
@@ -102,6 +103,8 @@ export interface ReviewReport {
   /** Workflows that call a function the change edited in another file. */
   depImpacts: ReviewDepImpact[];
   risk: "low" | "moderate" | "high";
+  /** Something a reviewer should see: a workflow changed, or a regression, finding or dep impact. */
+  changed: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +138,15 @@ function assertRef(ref: string, cwd: string): void {
  * NUL-delimited output keeps non-ASCII paths unquoted. Paths are relative to the
  * repository root, wherever inside it the command runs.
  */
+/** The commit `head` branched from `base` at; undefined without enough history (a shallow clone). */
+function mergeBase(base: string, head: string, cwd: string): string | undefined {
+  try {
+    return git(["merge-base", base, head], cwd).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function changedFiles(options: ReviewOptions, cwd: string): ReviewFile[] {
   const pathspecs = options.paths && options.paths.length > 0 ? ["--", ...options.paths] : [];
   const range = options.head ? [options.base, options.head] : [options.base];
@@ -177,11 +189,11 @@ function sourceAt(ref: string | undefined, path: string, root: string): string |
 // Analysis
 // ---------------------------------------------------------------------------
 
-function analyzeSide(source: string | undefined): StaticWorkflowIR[] {
+function analyzeSide(source: string | undefined, path: string): StaticWorkflowIR[] {
   if (source === undefined) return [];
   try {
     // Only files that import awaitly: a bare `run(...)` elsewhere is not a workflow.
-    return analyzeWorkflowSource(source, undefined, { assumeImported: false });
+    return analyzeWorkflowSource(source, undefined, { assumeImported: false, fileName: path });
   } catch {
     return [];
   }
@@ -310,37 +322,44 @@ function counted(items: readonly string[]): string[] {
   return shown.length > 5 ? [...shown.slice(0, 5), `…and ${shown.length - 5} more`] : shown;
 }
 
+type Finding = Omit<ReviewFinding, "file">;
+
+/** Doctor diagnostics and error-path findings for one side of a file. */
+function findingsOf(irs: StaticWorkflowIR[], source: string | undefined, path: string): Finding[] {
+  const doctor = irs.flatMap((ir) =>
+    validateStrict(ir).diagnostics.map((d) => ({
+      line: d.location?.line ?? 1,
+      rule: d.rule,
+      severity: d.severity,
+      message: d.message,
+      ...(d.fix ? { fix: d.fix } : {}),
+    }))
+  );
+  let paths: Finding[] = [];
+  try {
+    paths = source === undefined ? [] : errorPathFindings(source, irs, path);
+  } catch {
+    // Unparseable source: the doctor findings still stand.
+  }
+  return [...doctor, ...paths];
+}
+
 /**
- * Doctor findings in head that base did not have, matched by rule and message so
+ * Findings in head that base did not have, matched by rule and message so
  * a line shift is not a new finding.
  */
-function newFindingsOf(
-  before: StaticWorkflowIR[],
-  after: StaticWorkflowIR[],
-  path: string
-): ReviewFinding[] {
-  const key = (d: StrictDiagnostic) => `${d.rule}|${d.message}`;
+function newFindingsOf(before: Finding[], after: Finding[], path: string): ReviewFinding[] {
+  const key = (d: Finding) => `${d.rule}|${d.message}`;
   const baseline = new Map<string, number>();
-  for (const ir of before) {
-    for (const d of validateStrict(ir).diagnostics) baseline.set(key(d), (baseline.get(key(d)) ?? 0) + 1);
-  }
+  for (const d of before) baseline.set(key(d), (baseline.get(key(d)) ?? 0) + 1);
   const fresh: ReviewFinding[] = [];
-  for (const ir of after) {
-    for (const d of validateStrict(ir).diagnostics) {
-      const left = baseline.get(key(d)) ?? 0;
-      if (left > 0) {
-        baseline.set(key(d), left - 1);
-        continue;
-      }
-      fresh.push({
-        file: path,
-        line: d.location?.line ?? 1,
-        rule: d.rule,
-        severity: d.severity,
-        message: d.message,
-        ...(d.fix ? { fix: d.fix } : {}),
-      });
+  for (const d of after) {
+    const left = baseline.get(key(d)) ?? 0;
+    if (left > 0) {
+      baseline.set(key(d), left - 1);
+      continue;
     }
+    fresh.push({ file: path, ...d });
   }
   return fresh;
 }
@@ -499,8 +518,8 @@ function depImpactsOf(
     if (!file || file === depPath || !isReviewable(file, options.includeTests ?? false)) continue;
     const source = sourceAt(options.head, file, root);
     if (source === undefined) continue;
-    const sf = new Project({ useInMemoryFileSystem: true }).createSourceFile("importer.ts", source);
-    for (const ir of analyzeSide(source)) {
+    const sf = new Project({ useInMemoryFileSystem: true }).createSourceFile(file.endsWith(".tsx") ? "importer.tsx" : "importer.ts", source);
+    for (const ir of analyzeSide(source, file)) {
       for (const dep of depsReachedBy(sf, workflowCall(sf, ir), file, depPath, names)) {
         impacts.push({
           depFile: depPath,
@@ -532,6 +551,9 @@ export function buildReview(options: ReviewOptions): ReviewReport {
   const root = git(["rev-parse", "--show-toplevel"], cwd).trim();
   assertRef(options.base, cwd);
   if (options.head !== undefined) assertRef(options.head, cwd);
+  // Compare from where the change branched off, so commits that landed on base since then are not part of it.
+  const label = options.base;
+  options = { ...options, base: mergeBase(options.base, options.head ?? "HEAD", cwd) ?? options.base };
 
   const files: ReviewFile[] = [];
   const regressions: ReviewRegression[] = [];
@@ -546,8 +568,8 @@ export function buildReview(options: ReviewOptions): ReviewReport {
       const changed = changedExports(beforeSrc, afterSrc);
       if (changed.size > 0) depImpacts.push(...depImpactsOf(file.path, changed, options, root));
     }
-    const before = analyzeSide(beforeSrc);
-    const after = analyzeSide(afterSrc);
+    const before = analyzeSide(beforeSrc, file.previousPath ?? file.path);
+    const after = analyzeSide(afterSrc, file.path);
     const workflows = reviewWorkflows(before, after);
     if (workflows.length === 0) continue;
     files.push({ ...file, workflows });
@@ -577,7 +599,7 @@ export function buildReview(options: ReviewOptions): ReviewReport {
         });
       }
     }
-    newFindings.push(...newFindingsOf(before, after, file.path));
+    newFindings.push(...newFindingsOf(findingsOf(before, beforeSrc, file.previousPath ?? file.path), findingsOf(after, afterSrc, file.path), file.path));
   }
 
   for (const d of depImpacts) {
@@ -591,13 +613,16 @@ export function buildReview(options: ReviewOptions): ReviewReport {
   }
 
   return {
-    base: options.base,
+    base: label,
     head: options.head ?? "working tree",
     files,
     regressions,
     newFindings,
     depImpacts,
     risk: riskOf(regressions, newFindings, files, depImpacts),
+    changed:
+      regressions.length + newFindings.length + depImpacts.length > 0 ||
+      files.some((f) => f.workflows.some((w) => w.kind !== "unchanged")),
   };
 }
 
@@ -653,8 +678,8 @@ function riskReason(r: ReviewReport): string {
   const warnings = r.newFindings.length - errors;
   const parts: string[] = [];
   if (r.regressions.length) parts.push(plural(r.regressions.length, "structural regression"));
-  if (errors) parts.push(plural(errors, "new doctor error"));
-  if (warnings) parts.push(plural(warnings, "new doctor warning"));
+  if (errors) parts.push(plural(errors, "new error finding"));
+  if (warnings) parts.push(plural(warnings, "new warning finding"));
   return parts.length ? ` · ${parts.join(", ")}` : "";
 }
 
@@ -715,7 +740,7 @@ export function renderReviewMarkdown(
         : r.regressions.map((x) => `\`${x.workflow}\`: ${x.description}`).join("<br>")
     ),
     check(
-      "New doctor findings",
+      "New findings",
       r.newFindings.length === 0,
       !r.newFindings.some((f) => f.severity === "error"),
       r.newFindings.length === 0

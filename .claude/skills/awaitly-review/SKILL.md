@@ -25,11 +25,11 @@ Rules for every section:
 2. **Run the tools.** From the repository root:
 
    ```sh
-   npx awaitly-analyze review --base "$BASE" --format json   # structural diff per workflow, removed steps, new doctor findings
+   npx awaitly-analyze review --base "$BASE" --format json   # structural diff per workflow, removed steps, new findings
    npx eslint <changed files>                                # if eslint-plugin-awaitly is configured
    ```
 
-   Treat the output as leads, not findings. The review already flags renamed step ids, keys and `stepIdPatterns` in `durable.run` workflows, workflows that call a dep the change edited ("Changed deps"), and deps that now throw under `durable.run`. The doctor flags retried timeouts without `signal: true` and retries without `retryIf`. Start from those, then look for what they cannot see. If the CLI cannot run, build the same list by hand.
+   Treat the output as leads, not findings. The review already flags renamed step ids, keys and `stepIdPatterns` in `durable.run` workflows, workflows that call a dep the change edited ("Changed deps"), and deps that now throw under `durable.run`. The doctor flags retried timeouts without `signal: true` and retries without `retryIf`. The review also flags a step that is not awaited (`discarded-step`), a catch or `.catch()` that drops a step's error (`swallowed-step-error`), and a `throw` in the workflow callback or an awaited promise handler (`throw-in-workflow`). Start from those, then look for what they cannot see. If the CLI cannot run, build the same list by hand.
 3. **List leads.** One per: changed or added step (id, dep, options), changed `retry`/`timeout`/`compensate`/`key`/`stepIdPattern`, a dep whose error union or throw behaviour changed, a new early `return` or branch in a callback, any write to external state (DB status, queue, email, payment) inside or outside a step, a renamed error `type`, a changed boundary `match`, and any change under `durable.run`.
 4. **Pick the depth.**
    - *none*: no executable code changed. Say so and stop.

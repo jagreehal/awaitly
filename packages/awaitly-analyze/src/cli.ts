@@ -85,8 +85,9 @@ Usage:
 
 Review:
   Reviews the workflows a change touched: structural diff per workflow, regressions,
-  new doctor findings, railway diagrams and a merge-risk verdict.
-  --base <ref>          Ref to compare against (default: HEAD)
+  new findings (doctor rules, unawaited or swallowed steps, throws), railway diagrams
+  and a merge-risk verdict.
+  --base <ref>          Ref to compare against, from its merge base with head (default: HEAD)
   --head <ref>          Ref holding the change (default: the working tree)
   --format <format>     markdown (default) or json
   -o, --output <file>   Write the report to a file
@@ -430,7 +431,7 @@ function runReview(args: readonly string[]): void {
   if (invocation.failOnRegression && report.risk === "high") {
     const errors = report.newFindings.filter((f) => f.severity === "error").length;
     console.error(
-      `Review found ${report.regressions.length} structural regression(s) and ${errors} new doctor error(s)`
+      `Review found ${report.regressions.length} structural regression(s) and ${errors} new error finding(s)`
     );
     process.exit(1);
   }
@@ -541,7 +542,7 @@ function main(): void {
         return analyze(resolve(parsed.path)).firstOrNull();
       } else if (parsed.type === "git") {
         const content = resolveGitSource(parsed.ref, parsed.path);
-        const results = analyzeWorkflowSource(content);
+        const results = analyzeWorkflowSource(content, undefined, { fileName: parsed.path });
         return results[0] ?? null;
       }
       return null;

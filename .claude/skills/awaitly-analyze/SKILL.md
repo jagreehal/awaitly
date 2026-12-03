@@ -320,8 +320,9 @@ npx awaitly-analyze --diff v1.ts v2.ts --regression
 npx awaitly-analyze --diff v1.ts v2.ts --format json
 npx awaitly-analyze --diff v1.ts v2.ts --format mermaid --direction LR
 
-# Review every workflow a change touched: per-workflow diff, regressions, new doctor
-# findings, railway diagrams, merge risk (low | moderate | high)
+# Review every workflow a change touched: per-workflow diff, regressions, new findings
+# (doctor rules plus discarded-step, swallowed-step-error, throw-in-workflow),
+# railway diagrams, merge risk (low | moderate | high). Compares from the merge base.
 npx awaitly-analyze review                                   # working tree vs HEAD
 npx awaitly-analyze review --base origin/main src/           # branch vs main, scoped to src/
 npx awaitly-analyze review --base main --head HEAD --format json --fail-on-regression  # CI gate
