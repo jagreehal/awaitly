@@ -1,5 +1,12 @@
 # awaitly-visualizer
 
+## 42.0.0
+
+### Patch Changes
+
+- Updated dependencies [e640d21]
+  - awaitly@7.5.0
+
 ## 41.0.0
 
 ### Patch Changes
