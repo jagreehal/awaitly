@@ -1,0 +1,5 @@
+dist/
+e2e/.build/
+e2e/.deployed.json
+e2e/.wrangler/
+.wrangler/

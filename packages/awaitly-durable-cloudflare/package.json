@@ -1,0 +1,84 @@
+{
+  "name": "awaitly-durable-cloudflare",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Typed Cloudflare Workflows for awaitly: Result-returning steps, Standard Schema params, and typed instance output",
+  "main": "./dist/node.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "workerd": "./dist/index.js",
+      "worker": "./dist/index.js",
+      "import": "./dist/node.js",
+      "require": "./dist/node.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "type-check": "node node_modules/tsgo/bin/tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+    "lint": "eslint .",
+    "clean": "rm -rf dist",
+    "quality": "pnpm type-check && pnpm test && pnpm lint",
+    "test:cloudflare": "vitest run --config vitest.cloudflare.config.ts",
+    "cf:deploy": "pnpm build && node e2e/deploy.ts deploy",
+    "cf:destroy": "node e2e/deploy.ts destroy"
+  },
+  "keywords": [
+    "awaitly",
+    "workflow",
+    "cloudflare",
+    "cloudflare-workflows",
+    "workers",
+    "durable-execution",
+    "result",
+    "typescript"
+  ],
+  "author": "Jag Reehal <jag@jagreehal.com>",
+  "homepage": "https://github.com/jagreehal/awaitly#readme",
+  "bugs": {
+    "url": "https://github.com/jagreehal/awaitly/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jagreehal/awaitly.git"
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "awaitly": "workspace:^",
+    "@cloudflare/workers-types": "^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@cloudflare/workers-types": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261201.1",
+    "@standard-schema/spec": "1.1.0",
+    "@types/node": "25.9.3",
+    "awaitly": "workspace:^",
+    "eslint-plugin-awaitly": "workspace:^",
+    "tsgo": "npm:typescript@7.0.2",
+    "tsup": "8.5.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.10",
+    "wrangler": "4.170.0",
+    "zod": "4.4.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -59,6 +59,7 @@ flowchart TD
 
 - **Use durable** when you want **automatic checkpointing after every keyed step** (crash recovery with minimal wiring).
 - **Use manual persistence** when you want **custom checkpoint timing** (save only at specific milestones, partial checkpoints, custom schemas).
+- **Use a durable host** when a workflow waits hours or days. [Cloudflare Workflows](guides/cloudflare-workflows/) and [AWS Lambda Durable Functions](guides/aws-lambda-durable-functions/) own the timers and wake the workflow when a sleep ends.
 
 See also: [Where options go](guides/persistence/#where-options-go-creation-vs-per-run) (creation vs per-run).
 

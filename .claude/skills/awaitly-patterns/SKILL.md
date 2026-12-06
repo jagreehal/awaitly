@@ -1444,3 +1444,16 @@ const result = await durable.run(deps, fn, {
 - Test with `awaitly-durable-lambda/testing`: `new LocalDurableTestRunner({ handlerFunction })` infers payload and result types.
 - Lint with `eslint-plugin-awaitly` (`configs.durable` or `recommended`).
 
+## Cloudflare Workflows
+
+`awaitly-durable-cloudflare` types Cloudflare Workflows. Cloudflare stores the checkpoints and runs sleeps, events and retries.
+
+- **MUST** build the class with `defineWorkflow({ params, run })` and export it under the wrangler `class_name`. Inside `run`, `step.do` accepts callbacks that return awaitly Results.
+- **MUST** return `err(...)` from `step.do` for an expected failure. Cloudflare checkpoints it and does not retry it. Throw for faults the step's `retries` config should retry.
+- **MUST** handle a failed step Result with an early return: `if (!result.ok) return result;`. The workflow's result type then unions every failure.
+- **MUST** compute time, random values, and IDs inside `step.do(...)`. Cloudflare runs `run` again from the top after every sleep, event, and retry.
+- Wait with `step.sleep`, `step.sleepUntil`, and `step.waitForEvent`. The instance hibernates until Cloudflare wakes it.
+- Type the binding with `typedWorkflow<typeof MyWorkflow>(env.BINDING)`: `create` checks params and `status().output` carries the Result union.
+- With `params`, an invalid payload completes the instance with `err({ type: "INVALID_PARAMS", issues })` before any step runs.
+- Keep an `Err`'s `cause` an `Error` or plain data. `status().output` arrives as JSON, so an `Error` cause reads back as `{}`.
+

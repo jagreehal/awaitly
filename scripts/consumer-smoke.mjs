@@ -77,10 +77,14 @@ try {
     writeFileSync(join(consumer, 'entries.cts'), entries.map((entry, index) =>
       `import entry${index} = require(${JSON.stringify(entry)});\nexport { entry${index} };`
     ).join('\n'));
+    // A package for the Workers runtime peers on its ambient types. Its consumer
+    // compiles the way a Workers project does: those types alone, with no DOM or Node globals.
+    const workers = Boolean(manifest.peerDependencies?.['@cloudflare/workers-types']);
     writeFileSync(join(consumer, 'tsconfig.json'), JSON.stringify({
       compilerOptions: {
         target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext',
         strict: true, skipLibCheck: false, noEmit: true,
+        ...(workers ? { lib: ['ES2022'], types: ['@cloudflare/workers-types'] } : {}),
       }, include: ['*.mts', '*.cts'],
     }));
     run(process.execPath, [compiler, '-p', 'tsconfig.json'], consumer);
