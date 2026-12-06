@@ -652,6 +652,8 @@ const result = await durable.run(
 
 On AWS Lambda durable functions, Lambda stores the checkpoints. [`awaitly-durable-lambda`](./packages/awaitly-durable-lambda) wraps the native SDK with typed handlers, typed `context.invoke`, event validation, and typed test runners, and keeps every native signature.
 
+On Cloudflare Workflows, Cloudflare stores the checkpoints and owns durable sleeps. [`awaitly-durable-cloudflare`](./packages/awaitly-durable-cloudflare) lets `step.do` return awaitly Results, validates params with any Standard Schema library, and types `instance.status()` output with your Result union.
+
 ### 🧑‍💻 Human-in-the-Loop
 
 Pause for manual approvals (large transfers, deployments, refunds) and resume exactly where you left off.
