@@ -92,11 +92,13 @@ console.log(stats.halfOpenSuccesses); // Successful test calls
 
 ## State transitions
 
-```
-CLOSED → OPEN: When failureThreshold is reached
-OPEN → HALF_OPEN: After resetTimeout elapses
-HALF_OPEN → CLOSED: After halfOpenMax successes
-HALF_OPEN → OPEN: On any failure
+```autovisualizer caption="CLOSED → OPEN when failureThreshold is reached; OPEN → HALF_OPEN after resetTimeout; HALF_OPEN → CLOSED after halfOpenMax successes; HALF_OPEN → OPEN on any failure."
+stateDiagram-v2
+  [*] --> CLOSED
+  CLOSED --> OPEN : failureThreshold reached
+  OPEN --> HALF_OPEN : resetTimeout elapses
+  HALF_OPEN --> CLOSED : halfOpenMax successes
+  HALF_OPEN --> OPEN : any failure
 ```
 
 ## In workflows

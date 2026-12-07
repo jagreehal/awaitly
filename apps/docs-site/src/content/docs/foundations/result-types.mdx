@@ -65,17 +65,13 @@ Results give you:
 
 ## Type Structure
 
-```text
-         ┌─── The success value type
-         │       ┌─── The error type
-         ▼       ▼
-Result<Value, Error>
+In `Result<Value, Error>`, `Value` is the success value type and `Error` is the error type.
 
-Examples:
-Result<number, { type: 'DIVIDE_BY_ZERO' }>                → number on success, { type: 'DIVIDE_BY_ZERO' } on failure
-Result<User, { type: 'NOT_FOUND' }>                       → User on success, { type: 'NOT_FOUND' } on failure
-Result<Order, { type: 'INVALID' } | { type: 'EXPIRED' }>  → Order on success, one of two errors on failure
-```
+| Type | On success | On failure |
+|---|---|---|
+| `Result<number, { type: 'DIVIDE_BY_ZERO' }>` | `number` | `{ type: 'DIVIDE_BY_ZERO' }` |
+| `Result<User, { type: 'NOT_FOUND' }>` | `User` | `{ type: 'NOT_FOUND' }` |
+| `Result<Order, { type: 'INVALID' } \| { type: 'EXPIRED' }>` | `Order` | one of two errors |
 
 ## Creating Results
 

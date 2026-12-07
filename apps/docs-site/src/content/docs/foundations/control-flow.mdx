@@ -21,13 +21,9 @@ const result = await workflow.run(async ({ step, deps }) => {
 });
 ```
 
-```text
-Execution timeline:
-
-fetchUser ─────┐
-               └──► fetchPosts ─────┐
-                                    └──► fetchComments ─────┐
-                                                            └──► return
+```ondine
+flowchart LR
+  U[fetchUser] --> P[fetchPosts] --> C[fetchComments] --> R((return))
 ```
 
 Use sequential execution when operations depend on each other's results.
@@ -52,14 +48,10 @@ const result = await workflow.run(async ({ step, deps }) => {
 });
 ```
 
-```text
-Execution timeline:
-
-┌─ fetchUser ────────────────────┐
-│                                │
-├─ fetchNotifications ───────┐   │
-│                            │   │
-└─ fetchSettings ────────────┴───┴──► all complete ──► return
+```ondine
+flowchart LR
+  S((start)) --> U[fetchUser] & N[fetchNotifications] & ST[fetchSettings]
+  U & N & ST --> A[all complete] --> R((return))
 ```
 
 ### Fail-Fast Behavior
@@ -162,16 +154,10 @@ if (result.ok) {
 }
 ```
 
-```text
-Execution timeline:
-
-┌─ fetchFromPrimary ──────────────────┐
-│                                     │
-├─ fetchFromBackup ────────┐          │
-│                          │          │
-└─ fetchFromCache ─┐       │          │
-                   │       │          │
-                   └───────┴──────────┴──► first success wins
+```ondine
+flowchart LR
+  S((start)) --> P[fetchFromPrimary] & B[fetchFromBackup] & C[fetchFromCache]
+  P & B & C --> W[first success wins]
 ```
 
 <Aside type="note" title="Use cases for anyAsync">
@@ -202,16 +188,10 @@ const result = await workflow.run(async ({ step, deps }) => {
 });
 ```
 
-```text
-Execution timeline:
-
-fetchUser ─────┐
-               │
-               └──► ┌─ fetchPosts ────────────┐
-                    │                         │
-                    ├─ fetchFriends ──────┐   │
-                    │                     │   │
-                    └─ fetchSettings ─────┴───┴──► return
+```ondine
+flowchart LR
+  U[fetchUser] --> P[fetchPosts] & F[fetchFriends] & S[fetchSettings]
+  P & F & S --> R((return))
 ```
 
 ## Named Parallel Operations

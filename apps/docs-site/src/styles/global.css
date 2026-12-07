@@ -348,3 +348,26 @@ details summary::marker {
   --ec-frm-trmTitleBarBg: oklch(0.945 0.006 254);
   --ec-frm-inlBtnFg: oklch(0.438 0.019 254);
 }
+
+/* Ondine diagrams follow Starlight's theme toggle (palette from ondine-player's theme="dark"). */
+:root[data-theme='dark'] ondine-player {
+  --ondine-bg: #0f172a;
+  --ondine-fg: #e2e8f0;
+  --ondine-muted: #94a3b8;
+  --ondine-line: #94a3b8;
+  --ondine-surface: #1e293b;
+  --ondine-border: #94a3b8;
+  --op-active-stroke: #60a5fa;
+  --op-visited-stroke: #60a5fa;
+  --op-viewport-bg: #0f172a;
+  --op-viewport-border: #334155;
+  --op-control-bg: #1e293b;
+  --op-control-border: #334155;
+  --op-control-text: #e2e8f0;
+  --op-control-muted-text: #94a3b8;
+  --op-control-hover-bg: #273449;
+  --op-control-active-bg: #334155;
+  --op-narration-bg: #1e293b;
+  --op-narration-border: #334155;
+  --op-narration-text: #cbd5e1;
+}

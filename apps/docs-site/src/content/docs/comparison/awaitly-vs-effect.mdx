@@ -25,20 +25,15 @@ These sit at different layers of the stack. awaitly is a deliberately minimal co
 
 ## Philosophy Comparison
 
-```text
-Effect                              awaitly
-┌─────────────────────────┐         ┌───────────────────────────┐
-│  FP runtime & ecosystem │         │  async/await + Result<T,E>│
-│  ────────────────────── │         │  ──────────────────────── │
-│  • Fibers & concurrency │         │  • Native Promises        │
-│  • Layer-based DI       │         │  • Workflow orchestration │
-│  • Schedule combinators │         │  • Retry/timeout/limits   │
-│  • Scope & resources    │         │  • Automatic error union  │
-│  • Comprehensive stdlib │         │  • Circuit breaker, saga  │
-│                         │         │  • Durable execution      │
-│                         │         │  • Human-in-the-loop      │
-└─────────────────────────┘         └───────────────────────────┘
-```
+| Effect: FP runtime & ecosystem | awaitly: async/await + `Result<T, E>` |
+|---|---|
+| Fibers & concurrency | Native Promises |
+| Layer-based DI | Workflow orchestration |
+| Schedule combinators | Retry/timeout/limits |
+| Scope & resources | Automatic error union |
+| Comprehensive stdlib | Circuit breaker, saga |
+| | Durable execution |
+| | Human-in-the-loop |
 
 <Aside type="note" title="Different tools, overlapping problems">
 Both libraries can give you typed errors, retries, resource cleanup, and composition. Effect does it through a functional runtime with fibers and generators. awaitly does it through async/await with a step engine. The trade-off is learning curve and bundle size vs. Effect's richer concurrency model.
@@ -279,20 +274,10 @@ Effect.runSync(program); // 5
 
 ### Type Structure
 
-```text
-awaitly Result:
-         ┌─── Success value type
-         │       ┌─── Error type
-         ▼       ▼
-Result<number, { type: 'DIVIDE_BY_ZERO' }>
-
-Effect:
-         ┌─── Success value
-         │     ┌─── Error type
-         │     │     ┌─── Requirements (dependencies)
-         ▼     ▼     ▼
-Effect<number, 'DIVIDE_BY_ZERO', never>
-```
+| Type | Success | Error | Requirements (dependencies) |
+|---|---|---|---|
+| awaitly `Result<number, { type: 'DIVIDE_BY_ZERO' }>` | `number` | `{ type: 'DIVIDE_BY_ZERO' }` | none: pass dependencies to `createWorkflow` |
+| Effect `Effect<number, 'DIVIDE_BY_ZERO', never>` | `number` | `'DIVIDE_BY_ZERO'` | `never` |
 
 <Aside type="note">
 Effect has a third type parameter for dependencies (Requirements). awaitly handles dependencies through `createWorkflow`, `withDeps(workflow, overrides)`, and `run(fn, { deps })` overrides. Effect provides different Layers at runtime.
@@ -452,16 +437,16 @@ Effect.runPromise(program);
 
 ### Backoff Visualization
 
-```text
-awaitly Exponential Retry Delays (initialDelay: 100)
-────────────────────────────────────────────
-Retry delay #1: 100ms   ████
-Retry delay #2: 200ms   ████████
-Retry delay #3: 400ms   ████████████████
-Retry delay #4: 800ms   ████████████████████████████████
+awaitly exponential retry delays (`initialDelay: 100`):
 
-(Attempt 1 runs immediately; delays apply *before* each retry.)
-```
+| Retry | Delay before it |
+|---|---|
+| #1 | 100ms |
+| #2 | 200ms |
+| #3 | 400ms |
+| #4 | 800ms |
+
+Attempt 1 runs immediately; delays apply *before* each retry.
 
 ### With Timeout
 
@@ -1061,14 +1046,13 @@ import { Effect, Ref, Schedule } from 'effect';
   </TabItem>
 </Tabs>
 
-```text
-Circuit Breaker States
-──────────────────────────────────────────────────────
-  CLOSED ──(failures hit threshold)──► OPEN
-     ▲                                   │
-     │                          (resetTimeout expires)
-     │                                   ▼
-     └────(test requests pass)──── HALF_OPEN
+```autovisualizer caption="Circuit breaker states: step through the events to see how the breaker opens and recovers."
+stateDiagram-v2
+  [*] --> CLOSED
+  CLOSED --> OPEN : failures hit threshold
+  OPEN --> HALF_OPEN : resetTimeout expires
+  HALF_OPEN --> CLOSED : test requests pass
+  HALF_OPEN --> OPEN : test request fails
 ```
 
 ## Saga / Compensation

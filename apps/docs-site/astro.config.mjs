@@ -7,6 +7,7 @@ import react from '@astrojs/react';
 import starlightThemeNext from 'starlight-theme-next';
 import tailwindcss from '@tailwindcss/vite';
 import astroMermaid from 'astro-mermaid';
+import remarkDiagrams from './src/plugins/remark-diagrams.mjs';
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -24,6 +25,7 @@ export default defineConfig({
   // raw `|` text in .mdx). Setting it explicitly restores tables/strikethrough.
   markdown: {
     gfm: true,
+    remarkPlugins: [remarkDiagrams],
   },
   // Use base path for GitHub Pages deployment (https://jagreehal.github.io/awaitly/).
   // Local dev uses /awaitly by default so you can catch production issues; use pnpm dev:root or BASE=/ pnpm dev to run from /.
