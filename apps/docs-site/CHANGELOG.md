@@ -1,5 +1,11 @@
 # awaitly-docs
 
+## 1.30.3
+
+### Patch Changes
+
+- 909d4e2: Readers can step through the docs diagrams. Flowcharts, sequence diagrams and timelines play in ondine-player, the circuit breaker and entity status machines run in autovisualizer, and comparisons and retry delays sit in tables.
+
 ## 1.30.2
 
 ### Patch Changes
