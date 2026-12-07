@@ -9,12 +9,13 @@ This guide progresses through: **deciding when to use TaggedError** → **creati
 
 ## Decision tree: When to use what
 
-```
-Do you need data attached to the error?
-├── No → Plain tagged objects: { type: 'NOT_FOUND' } | { type: 'UNAUTHORIZED' }
-└── Yes → Do you have 3+ error variants to handle?
-    ├── No → Object literal: { type: 'NOT_FOUND', id: string }
-    └── Yes → TaggedError with match()
+```ondine
+flowchart TD
+  Q1{Do you need data attached to the error?}
+  Q1 -->|No| A1["Plain tagged objects: { type: 'NOT_FOUND' } | { type: 'UNAUTHORIZED' }"]
+  Q1 -->|Yes| Q2{Do you have 3+ error variants to handle?}
+  Q2 -->|No| A2["Object literal: { type: 'NOT_FOUND', id: string }"]
+  Q2 -->|Yes| A3["TaggedError with match()"]
 ```
 
 | Use case | Recommendation |

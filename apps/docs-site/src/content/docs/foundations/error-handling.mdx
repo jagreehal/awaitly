@@ -119,12 +119,13 @@ if (!result.ok && isUnexpectedError(result.error)) {
 
 Errors you create with `err()`, error mappers, `step.try`, or `catchUnexpected` must be tagged objects with a `type` field; bare string errors were removed in this major. A `Result` from code you don't control can still carry other error types, such as the `unknown` from `tryAsync` without a mapper. Choose your error type based on complexity:
 
-```text
-Do you need data attached to the error?
-├── No → Plain tagged objects: { type: 'NOT_FOUND' } | { type: 'UNAUTHORIZED' }
-└── Yes → Do you have 3+ error variants to handle?
-    ├── No → Object literal: { type: 'NOT_FOUND', id: string }
-    └── Yes → TaggedError with match()
+```ondine
+flowchart TD
+  Q1{Do you need data attached to the error?}
+  Q1 -->|No| A1["Plain tagged objects: { type: 'NOT_FOUND' } | { type: 'UNAUTHORIZED' }"]
+  Q1 -->|Yes| Q2{Do you have 3+ error variants to handle?}
+  Q2 -->|No| A2["Object literal: { type: 'NOT_FOUND', id: string }"]
+  Q2 -->|Yes| A3["TaggedError with match()"]
 ```
 
 | Use Case | Recommendation |
@@ -284,32 +285,14 @@ By default, retry skips `UnexpectedError` and untagged throws. Typed errors (inc
 
 ### Backoff Strategies
 
-```text
-Fixed Backoff (initialDelay: 100)
-────────────────────────────
-Attempt │ Delay
-────────┼────────
-   1    │ 100ms
-   2    │ 100ms
-   3    │ 100ms
+Delays with `initialDelay: 100`:
 
-Linear Backoff (initialDelay: 100)
-─────────────────────────────
-Attempt │ Delay
-────────┼────────
-   1    │ 100ms
-   2    │ 200ms
-   3    │ 300ms
-
-Exponential Backoff (initialDelay: 100)
-──────────────────────────────────
-Attempt │ Delay
-────────┼────────
-   1    │ 100ms
-   2    │ 200ms
-   3    │ 400ms
-   4    │ 800ms
-```
+| Attempt | Fixed | Linear | Exponential |
+|---|---|---|---|
+| 1 | 100ms | 100ms | 100ms |
+| 2 | 100ms | 200ms | 200ms |
+| 3 | 100ms | 300ms | 400ms |
+| 4 | | | 800ms |
 
 <Aside type="tip" title="When to use each">
 - **Fixed**: Rate limiting, polling at regular intervals
@@ -385,13 +368,9 @@ const data = await step.retry(
 );
 ```
 
-```text
-Timeline:
-├── Attempt 1 ──────────────► timeout at 2s
-│   (wait 100ms)
-├── Attempt 2 ──────────────► timeout at 2s
-│   (wait 200ms)
-├── Attempt 3 ──────────────► success or final failure
+```ondine
+flowchart TD
+  A1["Attempt 1: times out at 2s"] --> W1[wait 100ms] --> A2["Attempt 2: times out at 2s"] --> W2[wait 200ms] --> A3["Attempt 3: success or final failure"]
 ```
 
 ## Via Step Options

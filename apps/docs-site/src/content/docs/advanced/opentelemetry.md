@@ -11,17 +11,16 @@ Configure a provider once at startup and every `run()` and `workflow.run()` join
 
 awaitly runs each step inside its own active span. Any client you have already instrumented, your database driver, your HTTP client, your own custom spans, lands underneath the step that called it:
 
-```text
-POST /checkout
-└─ run checkout
-   ├─ step load-cart
-   │  └─ pg.query          ← your database instrumentation, not awaitly's
-   ├─ step charge
-   │  ├─ attempt charge
-   │  └─ attempt charge
-   └─ parallel send-receipts
-      ├─ undici.request
-      └─ audit write
+```ondine
+flowchart LR
+  H[POST /checkout] --> RUN[run checkout]
+  RUN --> L[step load-cart] --> PG["pg.query: your DB instrumentation"]
+  RUN --> CH[step charge]
+  CH --> A1[attempt charge]
+  CH --> A2[attempt charge]
+  RUN --> PS[parallel send-receipts]
+  PS --> UR[undici.request]
+  PS --> AW[audit write]
 ```
 
 Building this from the `onEvent` stream is not possible. A callback fires beside the step rather than inside it, so spans you start from `step_start` cannot become the parent of work the step goes on to do. Your database spans end up in a flat pile next to the workflow instead of inside it.
@@ -44,14 +43,12 @@ Work you `await` without a `step()` gets no span of its own and reports under `r
 
 That nesting depends on a registered `ContextManager`. Register one or every span starts its own trace:
 
-```text
-without a ContextManager          with a ContextManager
-─────────────────────────         ─────────────────────────
-pg.query      trace 42a2…         POST /checkout  trace 2076…
-step load-cart trace dc70…        └─ run checkout
-run checkout  trace 0cf9…            └─ step load-cart
-                                        └─ pg.query
-```
+| Span | Without a ContextManager | With a ContextManager |
+|---|---|---|
+| `POST /checkout` | | root, trace `2076…` |
+| `run checkout` | own trace `0cf9…` | child of `POST /checkout` |
+| `step load-cart` | own trace `dc70…` | child of `run checkout` |
+| `pg.query` | own trace `42a2…` | child of `step load-cart` |
 
 `NodeSDK` registers one for you. A hand-built `BasicTracerProvider` does not, so add `AsyncLocalStorageContextManager` yourself:
 

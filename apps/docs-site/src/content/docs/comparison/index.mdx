@@ -49,32 +49,17 @@ Whatever approach you choose, judge it against three questions:
 
 ## The Decision Tree
 
-```text
-Need to handle errors?
-        │
-        ▼
-   Simple use case? ──Yes──▶ try/catch
-        │
-       No
-        │
-        ▼
-Want compiler-verified error handling (Result types)?
-        │
-   No ──▶ try/catch
-        │
-   Yes
-        │
-        ▼
-   Want async/await syntax? ──No──▶ neverthrow
-        │
-       Yes
-        │
-        ▼
-   Need full ecosystem (DI, layers, tracing)?
-        │
-       Yes ──▶ Effect
-        │
-       No ──▶ awaitly
+```ondine
+flowchart TD
+  A[Need to handle errors?] --> B{Simple use case?}
+  B -->|Yes| TC1[try/catch]
+  B -->|No| C{"Want compiler-verified error handling (Result types)?"}
+  C -->|No| TC2[try/catch]
+  C -->|Yes| D{Want async/await syntax?}
+  D -->|No| N[neverthrow]
+  D -->|Yes| E{"Need full ecosystem (DI, layers, tracing)?"}
+  E -->|Yes| EF[Effect]
+  E -->|No| AW[awaitly]
 ```
 
 ## When to Use What

@@ -32,14 +32,12 @@ In TypeScript, a specific string like `'NOT_FOUND'` can be a type of its own, an
 
 The two approaches side by side:
 
-```text
-try/catch                           Result types
-─────────────────                   ─────────────────
-• Errors are implicit               • Errors are explicit
-• Signature hides failure           • Signature is the contract
-• Caught at runtime                 • Caught at compile time
-• Easy to forget handling           • TypeScript enforces handling
-```
+| try/catch | Result types |
+|---|---|
+| Errors are implicit | Errors are explicit |
+| Signature hides failure | Signature is the contract |
+| Caught at runtime | Caught at compile time |
+| Easy to forget handling | TypeScript enforces handling |
 
 **When try/catch is fine:** small scripts, internal tools, low-risk apps. Plain async/await with careful error handling works well there.
 

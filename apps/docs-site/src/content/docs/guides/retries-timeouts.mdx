@@ -175,19 +175,17 @@ Same delay every time. Good for rate-limiting scenarios where you need consisten
 { attempts: 5, backoff: 'fixed', initialDelay: 100 }
 ```
 
-```text
-Fixed Backoff (initialDelay: 100)
-────────────────────────────
-Attempt │ Delay  │ Visual
-────────┼────────┼─────────────────────
-   1    │ 100ms  │ ████
-   2    │ 100ms  │ ████
-   3    │ 100ms  │ ████
-   4    │ 100ms  │ ████
-   5    │ 100ms  │ ████
+Fixed backoff (`initialDelay: 100`):
 
-Total max wait: 400ms
-```
+| Attempt | Delay |
+|---|---|
+| 1 | 100ms |
+| 2 | 100ms |
+| 3 | 100ms |
+| 4 | 100ms |
+| 5 | 100ms |
+
+Total max wait: 400ms.
 
 ### Linear Backoff
 
@@ -197,19 +195,17 @@ Delay increases linearly. Balances retry speed with backoff pressure.
 { attempts: 5, backoff: 'linear', initialDelay: 100 }
 ```
 
-```text
-Linear Backoff (initialDelay: 100)
-─────────────────────────────
-Attempt │ Delay  │ Visual
-────────┼────────┼─────────────────────
-   1    │ 100ms  │ ████
-   2    │ 200ms  │ ████████
-   3    │ 300ms  │ ████████████
-   4    │ 400ms  │ ████████████████
-   5    │ 500ms  │ ████████████████████
+Linear backoff (`initialDelay: 100`):
 
-Total max wait: 1400ms
-```
+| Attempt | Delay |
+|---|---|
+| 1 | 100ms |
+| 2 | 200ms |
+| 3 | 300ms |
+| 4 | 400ms |
+| 5 | 500ms |
+
+Total max wait: 1400ms.
 
 ### Exponential Backoff
 
@@ -219,19 +215,17 @@ Delay doubles each time. The standard for network calls. Reduces load on struggl
 { attempts: 5, backoff: 'exponential', initialDelay: 100 }
 ```
 
-```text
-Exponential Backoff (initialDelay: 100)
-──────────────────────────────────
-Attempt │ Delay  │ Visual
-────────┼────────┼─────────────────────────────────
-   1    │ 100ms  │ ████
-   2    │ 200ms  │ ████████
-   3    │ 400ms  │ ████████████████
-   4    │ 800ms  │ ████████████████████████████████
-   5    │ 1600ms │ (capped by maxDelay if set)
+Exponential backoff (`initialDelay: 100`):
 
-Total max wait: 3000ms (without cap)
-```
+| Attempt | Delay |
+|---|---|
+| 1 | 100ms |
+| 2 | 200ms |
+| 3 | 400ms |
+| 4 | 800ms |
+| 5 | 1600ms (capped by `maxDelay` if set) |
+
+Total max wait: 3000ms (without cap).
 
 <Aside type="tip" title="When to use each">
 - **Fixed**: Rate limiting, polling at regular intervals
@@ -284,20 +278,18 @@ Use `maxDelay` to prevent delays from growing too large:
 }
 ```
 
-```text
-Exponential with Cap (initialDelay: 100, maxDelay: 5000)
-─────────────────────────────────────────────────────
-Attempt │ Calculated │ Actual  │ Visual
-────────┼────────────┼─────────┼──────────────────────
-   1    │ 100ms      │ 100ms   │ ██
-   2    │ 200ms      │ 200ms   │ ████
-   3    │ 400ms      │ 400ms   │ ████████
-   4    │ 800ms      │ 800ms   │ ████████████████
-   5    │ 1600ms     │ 1600ms  │ ████████████████████
-   6    │ 3200ms     │ 3200ms  │ ████████████████████
-   7    │ 6400ms     │ 5000ms  │ ████████████████████ ← capped
-   8    │ 12800ms    │ 5000ms  │ ████████████████████ ← capped
-```
+Exponential with cap (`initialDelay: 100, maxDelay: 5000`):
+
+| Attempt | Calculated | Actual |
+|---|---|---|
+| 1 | 100ms | 100ms |
+| 2 | 200ms | 200ms |
+| 3 | 400ms | 400ms |
+| 4 | 800ms | 800ms |
+| 5 | 1600ms | 1600ms |
+| 6 | 3200ms | 3200ms |
+| 7 | 6400ms | **5000ms** (capped) |
+| 8 | 12800ms | **5000ms** (capped) |
 
 ## Adding Jitter
 
@@ -312,18 +304,14 @@ Randomize delays to avoid the "thundering herd" problem, when many clients retry
 }
 ```
 
-```text
-Without Jitter (all clients)    With Jitter (clients spread out)
-────────────────────────────    ────────────────────────────────
-Time →                          Time →
+| Client | Retries at, without jitter | Retries at, with jitter |
+|---|---|---|
+| A | 100ms | 80ms |
+| B | 100ms | 95ms |
+| C | 100ms | 112ms |
+| D | 100ms | 140ms |
 
-100ms: ████████████████████     80ms:  ████
-       (all clients retry)      95ms:  ████████
-                                112ms: ██████
-                                140ms: ████████████████
-                                ↑
-                                Load distributed!
-```
+Without jitter every client retries at the same moment; with jitter the load spreads out.
 
 <Aside type="note" title="Why jitter matters">
 According to [AWS Architecture Blog on Exponential Backoff and Jitter](https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/), adding jitter cuts collision rates when many clients retry simultaneously.
@@ -401,20 +389,12 @@ const data = await step.retry(
 );
 ```
 
-```text
-Timeline with Retry + Timeout
-─────────────────────────────
-
-├── Attempt 1 ────────────────────────► timeout at 2s
-│   (wait 100ms)
-│
-├── Attempt 2 ────────────────────────► timeout at 2s
-│   (wait 200ms)
-│
-├── Attempt 3 ────────────────────────► success or final failure
-
-Total max time: 2s + 100ms + 2s + 200ms + 2s = 6.3s
+```ondine
+flowchart TD
+  A1["Attempt 1: times out at 2s"] --> W1[wait 100ms] --> A2["Attempt 2: times out at 2s"] --> W2[wait 200ms] --> A3["Attempt 3: success or final failure"]
 ```
+
+Total max time: 2s + 100ms + 2s + 200ms + 2s = 6.3s.
 
 ## Combining Strategies
 

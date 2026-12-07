@@ -50,16 +50,21 @@ const [user1, user2, user3] = await Promise.all([
 3. When operation completes, all callers receive the same Result
 4. Key is removed from in-flight tracking
 
-```
-Time →
-
-Caller A: fetchUserOnce('1') ─────┬──────────────────┐
-                                  │                  │
-Caller B: fetchUserOnce('1') ─────┤  (shares)        ├─→ All get same Result
-                                  │                  │
-Caller C: fetchUserOnce('1') ─────┘                  │
-                                  ↓                  ↓
-                            Start fetch         Complete
+```ondine
+sequenceDiagram
+  participant A as Caller A
+  participant B as Caller B
+  participant C as Caller C
+  participant S as fetchUserOnce
+  participant API as fetch
+  A->>S: fetchUserOnce('1')
+  S->>API: start fetch
+  B->>S: fetchUserOnce('1') (shares)
+  C->>S: fetchUserOnce('1') (shares)
+  API-->>S: complete
+  S-->>A: same Result
+  S-->>B: same Result
+  S-->>C: same Result
 ```
 
 ## Use Cases
@@ -179,18 +184,21 @@ Understanding how TTL works with singleflight:
 
 ### TTL lifecycle
 
-```
-Time →
-
-Request A: ────┬───────────────────┬────────────────────────────
-               │     In-flight     │        Cached (TTL)        │
-               │                   │                            │
-Request B: ────┤  (shares flight)  ├──→ Returns cached          │
-               │                   │                            │
-Request C: ────────────────────────┼──→ Returns cached          │
-               │                   │                            │
-               ↓                   ↓                            ↓
-             Start              Complete                    TTL expires
+```ondine
+sequenceDiagram
+  participant A as Request A
+  participant B as Request B
+  participant C as Request C
+  participant S as singleflight
+  A->>S: request
+  Note over S: in-flight
+  B->>S: request (shares flight)
+  S-->>A: Result
+  S-->>B: Result
+  Note over S: cached (TTL)
+  C->>S: request
+  S-->>C: returns cached
+  Note over S: TTL expires
 ```
 
 ### What gets cached

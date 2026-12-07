@@ -10,18 +10,13 @@ import { Aside } from '@astrojs/starlight/components';
 
 ## Philosophy Comparison
 
-```text
-Vercel Workflow                     awaitly
-┌─────────────────────────┐         ┌──────────────────────────┐
-│   Compiler magic        │         │   Explicit types         │
-│  ────────────────────── │         │  ──────────────────────  │
-│  • "use step" directive │         │  • AsyncResult<T, E>     │
-│  • "use workflow"       │         │  • createWorkflow()      │
-│  • Platform durability  │         │  • Tagged errors         │
-│  • Zero-config setup    │         │  • Platform-agnostic     │
-│  • Vercel integration   │         │  • Bring your own store  │
-└─────────────────────────┘         └──────────────────────────┘
-```
+| Vercel Workflow: compiler magic | awaitly: explicit types |
+|---|---|
+| `"use step"` directive | `AsyncResult<T, E>` |
+| `"use workflow"` | `createWorkflow()` |
+| Platform durability | Tagged errors |
+| Zero-config setup | Platform-agnostic |
+| Vercel integration | Bring your own store |
 
 <Aside type="tip" title="When to choose awaitly">
 Choose awaitly when you want typed error handling, platform flexibility, and explicit control over workflow behavior without compiler transformation.
@@ -402,19 +397,12 @@ export async function orderWorkflow(request: OrderRequest) {
   </TabItem>
 </Tabs>
 
-```text
-awaitly Saga Compensation Flow
-──────────────────────────────────────────────────
-
-SUCCESS PATH:
-  reserve ──► payment ──► shipping ──► DONE
-
-FAILURE PATH (shipping fails):
-  reserve ──► payment ──► shipping ✗
-                              │
-              ◄───────────────┘ auto-compensate
-              │
-  release ◄── refund ◄── (LIFO order)
+```ondine
+flowchart TD
+  R[reserve] --> P[payment] --> SH[shipping]
+  SH -->|succeeds| D((DONE))
+  SH -->|"fails: compensate, last step first"| RF[refund payment]
+  RF --> RL[release reservation]
 ```
 
 <Aside type="tip" title="Automatic Compensation">
@@ -644,22 +632,13 @@ export async function batchWorkflow(items: string[]) {
 
 ## Comparison Summary
 
-```text
-┌─────────────────────────────────────────────────────────────┐
-│                    Platform Spectrum                        │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  Vercel Workflow ─────────────────────────────► awaitly     │
-│                                                             │
-│  Platform-integrated              Platform-agnostic         │
-│  Compiler magic                   Explicit types            │
-│  Zero-config durability           Bring your own store      │
-│  DurableAgent for AI              Any AI SDK                │
-│  createHook() for webhooks        Custom via onEvent        │
-│  Vercel only                      Any Node.js environment   │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+| Vercel Workflow: platform-integrated | awaitly: platform-agnostic |
+|---|---|
+| Compiler magic | Explicit types |
+| Zero-config durability | Bring your own store |
+| DurableAgent for AI | Any AI SDK |
+| `createHook()` for webhooks | Custom via `onEvent` |
+| Vercel only | Any Node.js environment |
 
 <Aside type="tip" title="Portability">
 awaitly workflows are TypeScript. No special compiler, no platform requirements. Deploy to Vercel, AWS, GCP, your own servers, or run locally.

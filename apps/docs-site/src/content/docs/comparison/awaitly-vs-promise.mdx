@@ -24,17 +24,12 @@ awaitly doesn't replace Promises. It builds on them: Promises stay the foundatio
 
 ## Philosophy Comparison
 
-```text
-Promise + try/catch               AsyncResult
-┌─────────────────────────┐      ┌──────────────────────────┐
-│  Exceptions are hidden  │      │  Errors are visible      │
-│  ─────────────────────  │      │  ──────────────────────  │
-│  • Happy path focus     │      │  • Errors in return type │
-│  • Catch blocks handle  │      │  • TypeScript tracks     │
-│  • Runtime discovery    │      │  • Compile-time safety   │
-│  • Implicit failure     │      │  • Explicit failure      │
-└─────────────────────────┘      └──────────────────────────┘
-```
+| Promise + try/catch: exceptions are hidden | AsyncResult: errors are visible |
+|---|---|
+| Happy path focus | Errors in return type |
+| Catch blocks handle | TypeScript tracks |
+| Runtime discovery | Compile-time safety |
+| Implicit failure | Explicit failure |
 
 ## Quick Comparison
 
@@ -427,21 +422,12 @@ A Promise tells you when something finishes. awaitly also tells you what it need
 
 ## Summary
 
-```text
-┌────────────────────────────────────────────────────────────────┐
-│                    Error Visibility Spectrum                    │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│  Promise + try/catch              awaitly AsyncResult          │
-│  ─────────────────────           ────────────────────          │
-│  Errors hidden                   Errors in types               │
-│  Runtime discovery               Compile-time safety           │
-│  unknown in catch                Typed E                       │
-│                                                                │
-│  "I hope I caught everything"    "TypeScript tells me"         │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
+| | Promise + try/catch | awaitly AsyncResult |
+|---|---|---|
+| Where errors live | Hidden | In the types |
+| When you find them | At runtime | At compile time |
+| Type in `catch` | `unknown` | Typed `E` |
+| How it feels | "I hope I caught everything" | "TypeScript tells me" |
 
 <Aside type="tip" title="Same syntax you already use">
 awaitly uses standard async/await, so you keep Promise ergonomics and add Result type safety. There's no new syntax to learn.

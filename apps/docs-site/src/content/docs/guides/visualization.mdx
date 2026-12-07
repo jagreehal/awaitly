@@ -13,9 +13,12 @@ Visualize workflow execution as ASCII diagrams or Mermaid charts for debugging, 
 
 Visualization is a three-stage pipeline: the workflow runtime emits typed **events** through `onEvent`, an internal IR builder assembles them into an **IR tree**, and a **renderer** walks the tree to produce output. You pick the renderer; everything else is automatic.
 
-```
-Workflow ──onEvent──▶ IR Builder ──▶ IR Tree ──▶ Renderer ──▶ Output
-(step_start, scope_start, ...)     (WorkflowIR)   (ascii, mermaid, json, ...)
+```ondine
+flowchart LR
+  W[Workflow] -->|"onEvent: step_start, scope_start, ..."| B[IR Builder]
+  B --> T["IR Tree (WorkflowIR)"]
+  T --> RD[Renderer]
+  RD -->|"ascii, mermaid, json, ..."| O[Output]
 ```
 
 - **Events**: the workflow runtime emits typed events through `onEvent`. Key types: `step_start`, `step_success`, `step_error`, `step_retry`, `scope_start`/`scope_end` (parallel/race), `step_skipped`, and `decision_*`.

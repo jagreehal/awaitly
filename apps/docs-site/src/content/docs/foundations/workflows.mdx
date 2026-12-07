@@ -16,16 +16,16 @@ You create workflows with `createWorkflow` (reusable, with dependency inference)
 
 ## Type Structure
 
-```text
-createWorkflow returns a function that produces:
+`createWorkflow` returns a function that produces:
 
-         ┌─── Your success return type
-         │        ┌─── Union of all dependency error types + UnexpectedError
-         ▼        ▼
+```ts
 Result<Value, { type: 'NOT_FOUND' } | { type: 'EMAIL_FAILED' } | UnexpectedError>
-           ▲
-           └─── Automatically inferred from dependencies!
 ```
+
+| Part | What it is |
+|---|---|
+| `Value` | Your success return type |
+| `{ type: 'NOT_FOUND' } \| { type: 'EMAIL_FAILED' } \| UnexpectedError` | Union of all dependency error types + `UnexpectedError`, inferred from your dependencies automatically |
 
 ## createWorkflow
 
@@ -60,18 +60,12 @@ result.error is automatically typed as:
 ```
   </TabItem>
   <TabItem label="How it works">
-```typescript
-// awaitly extracts error types from your dependencies:
+awaitly extracts error types from your dependencies:
 
-fetchUser: AsyncResult<User, { type: 'NOT_FOUND' }>
-                              ▲
-                              │ extracted
-                              ▼
-sendEmail: AsyncResult<void, { type: 'EMAIL_FAILED' }>
-                             ▲
-                             │ extracted
-                             ▼
-workflow error = { type: 'NOT_FOUND' } | { type: 'EMAIL_FAILED' } | UnexpectedError
+```ondine
+flowchart TD
+  F["fetchUser: AsyncResult<User, { type: 'NOT_FOUND' }>"] -->|extracted| W["workflow error = { type: 'NOT_FOUND' } | { type: 'EMAIL_FAILED' } | UnexpectedError"]
+  S["sendEmail: AsyncResult<void, { type: 'EMAIL_FAILED' }>"] -->|extracted| W
 ```
   </TabItem>
 </Tabs>

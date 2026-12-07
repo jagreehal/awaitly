@@ -65,8 +65,16 @@ so a restarted worker resumes at the payment it died on rather than replaying
 the batch. Persist the statuses other systems query, and leave transient
 progress on the execution:
 
-```
-PENDING → SCHEDULED → PROCESSING → SUBMITTED → COMPLETED | CANCELLED
+```autovisualizer caption="Entity status: each transition is one step of the workflow."
+stateDiagram-v2
+  [*] --> PENDING
+  PENDING --> SCHEDULED : SCHEDULE
+  SCHEDULED --> PROCESSING : START
+  PROCESSING --> SUBMITTED : SUBMIT
+  SUBMITTED --> COMPLETED : COMPLETE
+  SUBMITTED --> CANCELLED : CANCEL
+  COMPLETED --> [*]
+  CANCELLED --> [*]
 ```
 
 Your entity column shrinks. Your workflow keeps the detail.
