@@ -186,6 +186,13 @@ export interface StaticDecisionNode extends StaticBaseNode {
   type: "decision";
   /** The decision ID (from step.if first argument) */
   decisionId: string;
+  /**
+   * The "if" branch never completes: `break` when it may break out of the enclosing switch or loop, `jump` when
+   * it only returns, throws or continues. What follows the if runs only when the other branch was taken.
+   */
+  consequentLeaves?: "break" | "jump";
+  /** The "else" branch never completes, as `consequentLeaves` */
+  alternateLeaves?: "break" | "jump";
   /** Human-readable condition label */
   conditionLabel: string;
   /** The condition as source code string */
@@ -315,6 +322,13 @@ export interface StaticConditionalNode extends StaticBaseNode {
   consequentExits?: boolean;
   /** The "else" branch ends the run (return/throw). Set for durable handlers. */
   alternateExits?: boolean;
+  /**
+   * The "if" branch never completes: `break` when it may break out of the enclosing switch or loop, `jump` when
+   * it only returns, throws or continues. What follows the if runs only when the other branch was taken.
+   */
+  consequentLeaves?: "break" | "jump";
+  /** The "else" branch never completes, as `consequentLeaves` */
+  alternateLeaves?: "break" | "jump";
   /** For whenOr/unlessOr, the default value as source string */
   defaultValue?: string;
   /** Inferred type of the condition expression (e.g. "boolean") */
@@ -331,6 +345,16 @@ export interface StaticSwitchCase {
   isDefault: boolean;
   /** Steps in this case branch */
   body: StaticFlowNode[];
+  /** It may run on into the next case: some path through it does not break, return, throw or continue */
+  fallsThrough?: boolean;
+  /**
+   * Where control may leave the switch from this case, other than by an if branch marked as leaving
+   * (`consequentLeaves`): `at` is the number of body nodes run before it, and `afterSwitch` whether it may go
+   * on after the switch (a break) rather than only return, throw or continue. `case 'a': A; try { if (skip) break; }
+   * finally {} B; break;` has exits at 1 and 2: B runs only when the first is not taken. Absent in graphs from before
+   * it was recorded: the case then leaves at its end unless it falls through.
+   */
+  exits?: Array<{ at: number; afterSwitch: boolean }>;
 }
 
 /**

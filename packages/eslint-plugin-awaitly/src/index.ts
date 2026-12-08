@@ -17,6 +17,7 @@ import concurrencyNoPromiseRace from './rules/concurrency-no-promise-race.js';
 import concurrencyNoPromiseAllSettled from './rules/concurrency-no-promise-allsettled.js';
 import resultNoManualPropagation from './rules/result-no-manual-propagation.js';
 import resultNoDirectOkErr from './rules/result-no-direct-ok-err.js';
+import resultNoRethrow from './rules/result-no-rethrow.js';
 import workflowNoCallableForm from './rules/workflow-no-callable-form.js';
 import workflowCallbackShape from './rules/workflow-callback-shape.js';
 import workflowUnnamedTrace from './rules/workflow-unnamed-trace.js';
@@ -53,6 +54,7 @@ const rules = {
   'result-no-double-wrap': noDoubleWrapResult,
   'result-no-manual-propagation': resultNoManualPropagation,
   'result-no-direct-ok-err': resultNoDirectOkErr,
+  'result-no-rethrow': resultNoRethrow,
   // concurrency-*
   'concurrency-no-promise-all': concurrencyNoPromiseAll,
   'concurrency-no-promise-race': concurrencyNoPromiseRace,
@@ -147,6 +149,7 @@ const configs: Record<string, Linter.Config[]> = {
         "awaitly/concurrency-no-promise-allsettled": "error",
         "awaitly/result-no-manual-propagation": "error",
         "awaitly/result-no-direct-ok-err": "error",
+        "awaitly/result-no-rethrow": "error",
         "awaitly/workflow-no-callable-form": "error",
         "awaitly/workflow-callback-shape": "error",
         "awaitly/workflow-unnamed-trace": "error",

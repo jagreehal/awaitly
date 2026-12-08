@@ -29,6 +29,7 @@ const EXPECTED_LINT_SLUGS = new Set([
   'result-no-double-wrap',
   'result-no-manual-propagation',
   'result-no-direct-ok-err',
+  'result-no-rethrow',
   'concurrency-no-promise-all',
   'concurrency-no-promise-race',
   'concurrency-no-promise-allsettled',

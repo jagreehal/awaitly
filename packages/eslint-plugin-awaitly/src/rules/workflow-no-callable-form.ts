@@ -1,5 +1,6 @@
 import type { Rule } from 'eslint';
-import { staticPropertyName, workflowContextParam } from '../workflow-context.js';
+import type { SourceCode } from 'eslint';
+import { runCallee, staticPropertyName, workflowContextParam } from '../workflow-context.js';
 import type {
   ArrowFunctionExpression,
   CallExpression,
@@ -16,9 +17,10 @@ import type {
  * a high-precision way to identify a workflow body without symbol resolution.
  */
 function callbackHasStepDestructure(
-  fn: FunctionExpression | ArrowFunctionExpression
+  fn: FunctionExpression | ArrowFunctionExpression,
+  sourceCode: SourceCode
 ): boolean {
-  const param = workflowContextParam(fn);
+  const param = workflowContextParam(fn, sourceCode);
   if (!param || param.type !== 'ObjectPattern') return false;
   return (param as ObjectPattern).properties.some(
     (p) =>
@@ -45,9 +47,8 @@ const rule: Rule.RuleModule = {
     return {
       CallExpression(node: CallExpression) {
         if (node.callee.type !== 'Identifier') return;
-        // `run(callback)` and `step('id', () => ...)` are legitimate;
-        // they are exempted by name to avoid duplicate diagnostics.
-        if (node.callee.name === 'run' || node.callee.name === 'step') return;
+        // `run(callback)`, under any name it is imported as, and `step('id', () => ...)` are legitimate
+        if (runCallee(node.callee, context.sourceCode) || node.callee.name === 'step') return;
 
         // Workflow callable form passes the body as the first or second argument
         // (callable supports `workflow(name, fn)` and `workflow(fn)`).
@@ -56,7 +57,7 @@ const rule: Rule.RuleModule = {
             arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression'
         ) as FunctionExpression | ArrowFunctionExpression | undefined;
         if (!cb) return;
-        if (!callbackHasStepDestructure(cb)) return;
+        if (!callbackHasStepDestructure(cb, context.sourceCode)) return;
 
         context.report({ node, messageId: 'noCallableForm' });
       },

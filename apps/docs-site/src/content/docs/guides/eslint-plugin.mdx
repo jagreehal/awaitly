@@ -136,7 +136,7 @@ step('fetchUser', () => fetch(id), { key: `user:${userId}` });
 
 **Severity**: error
 
-Disallows `await deps.fn()` outside a `step()` wrapper. Bare awaits skip the workflow's caching, retries, and resume.
+Disallows `await deps.fn()` outside a `step()` wrapper, inside a workflow callback. Bare awaits skip the workflow's caching, retries, and resume. A plain `fn(args, deps)` function that is not a workflow is left alone: it has no step engine to bypass.
 
 ```typescript
 // Bad — bypasses step semantics
@@ -230,7 +230,21 @@ workflow.run(async ({ step }) => { /* */ });
 
 **Severity**: error
 
-Disallows dynamic `import()` and `require()` so static analysis can trace dependencies.
+Disallows dynamic `import()` and `require()` inside a workflow callback, so static analysis can trace the workflow. Outside a workflow they are left alone: a lazy `require()` that breaks an import cycle is the module's own business.
+
+A workflow callback is one that destructures `step` or `deps`, reads `ctx.step` or `ctx.deps`, or is passed to awaitly's `run` or to `.run` on a workflow from `createWorkflow` or `createSagaWorkflow`. The rule follows imports, so `import { run as execute } from 'awaitly'` and `aw.run` count, and a `createWorkflow` from another package does not.
+
+```typescript
+// Bad: the workflow loads a module its graph cannot see
+run(async ({ step }) => {
+  const { charge } = await import('./payments');
+  return step('charge', () => charge(order));
+});
+
+// Good: a static import, used in the workflow
+import { charge } from './payments';
+run(async ({ step }) => step('charge', () => charge(order)));
+```
 
 ### `result-*`, Result handling
 
@@ -238,14 +252,19 @@ Disallows dynamic `import()` and `require()` so static analysis can trace depend
 
 **Severity**: error
 
-Detects `step()` calls whose Result is discarded. Results should be assigned, returned, or have `.ok` checked.
+Detects `step()` calls whose Result is discarded: a step that is never awaited, and an awaited `step.allSettled()` whose results, failures included, are thrown away.
+
+An awaited step that is not kept is fine. `await step(...)` unwraps the value and exits the workflow on a failure, so a step run only as a check need not be assigned.
 
 ```typescript
-// Bad
+// Bad: never awaited, so its failure is lost
 step('fetchUser', () => fetchUser());
 
 // Good
 const user = await step('fetchUser', () => fetchUser());
+
+// Good: a check, whose failure exits the workflow
+await step('checkFields', () => fieldsChecked(body));
 ```
 
 #### `awaitly/result-require-handling`
@@ -307,6 +326,26 @@ async function fetchUser(): AsyncResult<User, { type: 'NOT_FOUND' }> {
 **Severity**: error
 
 Disallows `ok()` / `err()` calls **inside a workflow callback**. Same scope guard as `result-no-manual-propagation`. Step thunks and deps functions can still call `ok`/`err`.
+
+#### `awaitly/result-no-rethrow`
+
+**Severity**: error in `recommended-strict`, off in `recommended`
+
+Disallows turning a failed Result back into a throw. The failure was in the return type, where the compiler and the caller could see it; a throw puts it back in `catch (error: unknown)`. Useful while code moves from throws to Results: it stops new throw-backs while the old ones are paid down.
+
+```typescript
+// Bad
+const saved = await saveUser(user);
+if (!saved.ok) throw saved.cause;
+
+// Good: hand the failure on
+if (!saved.ok) return saved;
+
+// Good: map it to your own error
+if (!saved.ok) return err({ type: 'USER_NOT_SAVED', cause: saved.cause });
+```
+
+Any other throw under the check, such as `throw new Error('unreachable')`, is left alone.
 
 ### `concurrency-*`, concurrency primitives
 
@@ -432,6 +471,7 @@ export default [
       'awaitly/result-no-double-wrap': 'error',
       'awaitly/result-no-manual-propagation': 'error',
       'awaitly/result-no-direct-ok-err': 'error',
+      'awaitly/result-no-rethrow': 'error',
       'awaitly/concurrency-no-promise-all': 'error',
       'awaitly/concurrency-no-promise-race': 'error',
       'awaitly/concurrency-no-promise-allsettled': 'error',

@@ -77,6 +77,19 @@ describe('no-floating-result', () => {
       expect(messages).toHaveLength(0);
     });
 
+    // An awaited step unwraps its value and exits the workflow on an error, so a check step need not be kept
+    it('allows an awaited step() whose value is not needed', () => {
+      const code = `await step('checkFields', () => fieldsChecked(body));`;
+      const messages = linter.verify(code, config);
+      expect(messages).toHaveLength(0);
+    });
+
+    it('allows an awaited step.try() whose value is not needed', () => {
+      const code = `await step.try('notify', () => sendEmail(id), { error: 'NOTIFY_FAILED' });`;
+      const messages = linter.verify(code, config);
+      expect(messages).toHaveLength(0);
+    });
+
     it('allows chained step()', () => {
       const code = `step(() => fetchUser()).value;`;
       const messages = linter.verify(code, config);
@@ -99,8 +112,8 @@ describe('no-floating-result', () => {
       expect(messages[0].message).toContain('step');
     });
 
-    it('reports floating awaited step()', () => {
-      const code = `await step(() => fetchUser());`;
+    it('reports a discarded awaited step.allSettled(), whose errors would be lost', () => {
+      const code = `await step.allSettled('checks', { age: () => checkAge(1) });`;
       const messages = linter.verify(code, config);
       expect(messages).toHaveLength(1);
     });

@@ -67,7 +67,7 @@ const rule: Rule.RuleModule = {
         // steps object (conventionally `s`), so only the context, if taken, must be
         // destructured. durable.run(deps, fn) and workflow.run(fn) pass the context first.
         const isDepsFirstRun = isTopLevelRun && node.arguments[1] === cb;
-        const contextParam = workflowContextParam(cb);
+        const contextParam = workflowContextParam(cb, context.sourceCode);
         if (isDepsFirstRun && !contextParam) return;
 
         if (!contextParam || contextParam.type !== 'ObjectPattern' || !destructuresStep(contextParam)) {

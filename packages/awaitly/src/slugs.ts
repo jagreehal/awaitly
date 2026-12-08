@@ -45,6 +45,7 @@ export const AWAITLY_SLUGS = {
   "result-no-double-wrap": "result-no-double-wrap",
   "result-no-manual-propagation": "result-no-manual-propagation",
   "result-no-direct-ok-err": "result-no-direct-ok-err",
+  "result-no-rethrow": "result-no-rethrow",
 
   // --- error-* ---
   "error-check-unexpected-first": "error-check-unexpected-first",
