@@ -15,8 +15,8 @@ describe("slugs namespace", () => {
     }
   });
 
-  it("contains exactly 44 slugs", () => {
-    expect(ALL_SLUGS).toHaveLength(44);
+  it("contains exactly 45 slugs", () => {
+    expect(ALL_SLUGS).toHaveLength(45);
   });
 
   it("every slug starts with a known category prefix", () => {

@@ -127,6 +127,10 @@ function renderStaticMermaidInternal(
     stepLabelAnnotations,
     domainNodes: new Map(),
     sagaSteps: [],
+    paths: [[]],
+    leaving: [],
+    unreachedSagaSteps: [],
+    decisions: new Map(),
   };
 
   const lines: string[] = [];
@@ -453,7 +457,23 @@ interface RenderContext {
   /** Map from domain name to mermaid node IDs belonging to that domain */
   domainNodes: Map<string, string[]>;
   /** Saga steps in source order, used to draw possible LIFO rollback paths */
-  sagaSteps: Array<{ nodeId: string; compensationNodeId?: string }>;
+  sagaSteps: Array<{ nodeId: string; compensationNodeId?: string; branches: string[] }>;
+  /**
+   * The paths that reach the node being rendered, each the branches it took: `<decision id>=<branch>`, outermost
+   * first. Two saga steps on different branches of the same decision never both run, so neither is undone for the
+   * other's failure. A step reached by several paths (after a conditional break, or by falling through a case) is
+   * recorded once per path.
+   */
+  paths: string[][];
+  /**
+   * The switches and loops being rendered, innermost last. A branch that leaves (break, return, throw, continue)
+   * inside a switch case goes on after the switch; its ends and, for a break, its paths are collected here.
+   */
+  leaving: Array<{ kind: "switch" | "loop"; nodes: string[]; paths: string[][] }>;
+  /** Saga steps no path reaches, as after a case's endless loop: drawn, with nothing to undo when they fail */
+  unreachedSagaSteps: string[];
+  /** The choices of each decision other than an if's `true` and `false`: a switch's cases, a case exit's stop and go */
+  decisions: Map<string, string[]>;
 }
 
 interface Edge {
@@ -515,6 +535,23 @@ function renderNodes(
 }
 
 function renderNode(
+  node: StaticFlowNode,
+  context: RenderContext,
+  lines: string[]
+): RenderResult {
+  // Concurrent branches and loop bodies may run in part or not at all: what follows them is on the paths before
+  if (node.type === "parallel" || node.type === "race" || node.type === "loop") {
+    const before = context.paths;
+    try {
+      return renderNodeOfType(node, context, lines);
+    } finally {
+      context.paths = before;
+    }
+  }
+  return renderNodeOfType(node, context, lines);
+}
+
+function renderNodeOfType(
   node: StaticFlowNode,
   context: RenderContext,
   lines: string[]
@@ -768,7 +805,8 @@ function renderSagaStepNode(
     context.styleClasses.set(compensationNodeId, "compensationStyle");
   }
 
-  context.sagaSteps.push({ nodeId, compensationNodeId });
+  for (const path of context.paths) context.sagaSteps.push({ nodeId, compensationNodeId, branches: path });
+  if (context.paths.length === 0) context.unreachedSagaSteps.push(nodeId);
 
   return {
     firstNodeId: nodeId,
@@ -791,39 +829,187 @@ function renderSagaCompensationPaths(
   context.styleClasses.set(originalFailureId, "errorExitStyle");
   context.styleClasses.set(compensationFailureId, "errorExitStyle");
 
+  // Each compensation edge once, however many failures share it
+  const drawn = new Set<string>();
+  const draw = (from: string, to: string, label: string): void => {
+    const key = `${from}|${to}|${label}`;
+    if (drawn.has(key)) return;
+    drawn.add(key);
+    context.edges.push({ from, to, label, dashed: true });
+  };
+
+  type Undoable = { nodeId: string; compensationNodeId: string; branches: string[] };
+  const undoables = context.sagaSteps.filter((entry): entry is Undoable => Boolean(entry.compensationNodeId));
+
+  // How each undo goes on once it has run, drawn the first time a failure may reach it. It does not depend on which
+  // step failed: that failure's own branches only rule out undos, never add one
+  const chained = new Set<Undoable>();
+  const chain = (later: Undoable): void => {
+    if (chained.has(later)) return;
+    chained.add(later);
+    const before = undoables
+      .slice(0, undoables.indexOf(later))
+      .filter((entry) => entry.nodeId !== later.nodeId && onTheSamePath(entry.branches, later.branches));
+    // On a path where none of the undos before it ran, the saga ends with the original error
+    if (mayNoneHaveRun(context.decisions, later.branches, before)) draw(later.compensationNodeId, originalFailureId, "original error");
+    // Then the undos that may run just before it: each may have run with it, on a path where none between them ran
+    before.forEach((candidate, at) => {
+      const both = [...candidate.branches, ...later.branches];
+      const between = before.slice(at + 1).filter((entry) => onTheSamePath(entry.branches, both));
+      if (mayNoneHaveRun(context.decisions, both, between)) draw(later.compensationNodeId, candidate.compensationNodeId, "then");
+    });
+  };
+
   for (let index = 0; index < context.sagaSteps.length; index++) {
     const step = context.sagaSteps[index]!;
-    const priorCompensations = context.sagaSteps
+    // The compensable steps that may have run before this one: those on its own path
+    const pool = context.sagaSteps
       .slice(0, index)
-      .map((entry) => entry.compensationNodeId)
-      .filter((id): id is string => Boolean(id))
-      .reverse();
-    context.edges.push({
-      from: step.nodeId,
-      to: priorCompensations[0] ?? originalFailureId,
-      label: priorCompensations.length > 0 ? "error · rollback" : "error",
-      dashed: true,
+      .filter((entry): entry is Undoable =>
+        Boolean(entry.compensationNodeId) && entry.nodeId !== step.nodeId && onTheSamePath(entry.branches, step.branches));
+    // The undos that may come first: each may have run on a path where none of the later ones did
+    const first = pool.filter((entry, at) => {
+      const ran = [...step.branches, ...entry.branches];
+      return mayNoneHaveRun(context.decisions, ran, pool.slice(at + 1).filter((later) => onTheSamePath(later.branches, ran)));
     });
+    // On a path where none of them ran, there is nothing to undo
+    if (mayNoneHaveRun(context.decisions, step.branches, pool)) draw(step.nodeId, originalFailureId, "error");
+    for (const entry of first) {
+      draw(step.nodeId, entry.compensationNodeId, "error · rollback");
+    }
+    for (const entry of pool) chain(entry);
   }
 
-  const compensations = context.sagaSteps
-    .map((entry) => entry.compensationNodeId)
-    .filter((id): id is string => Boolean(id));
-  for (let index = compensations.length - 1; index >= 0; index--) {
-    const compensationId = compensations[index]!;
-    context.edges.push({
-      from: compensationId,
-      to: compensations[index - 1] ?? originalFailureId,
-      label: index > 0 ? "then" : "original error",
-      dashed: true,
-    });
-    context.edges.push({
-      from: compensationId,
-      to: compensationFailureId,
-      label: "failure",
-      dashed: true,
-    });
+  for (const entry of context.sagaSteps) {
+    if (entry.compensationNodeId) draw(entry.compensationNodeId, compensationFailureId, "failure");
   }
+  // A step on no path (after an endless loop, say) still has its own failure drawn
+  for (const nodeId of context.unreachedSagaSteps) draw(nodeId, originalFailureId, "error");
+}
+
+/** Renders on a branch: the paths reaching it take the branch. Returns the paths that complete it, too. */
+function onBranch(context: RenderContext, branch: string, render: () => RenderResult): RenderResult & { paths: string[][] } {
+  const before = context.paths;
+  context.paths = before.map((path) => [...path, branch]);
+  try {
+    const result = render();
+    return { ...result, paths: context.paths };
+  } finally {
+    context.paths = before;
+  }
+}
+
+/**
+ * The paths that go on after a decision: those that complete its branches, simplified so that sequences of ifs
+ * and switches do not multiply them. Paths that differ only at one decision, and between them take every one of
+ * its branches, are one path without it; a path that takes every branch another takes, and more, is covered by it.
+ */
+function joinPaths(context: RenderContext, ends: string[][]): string[][] {
+  const decisionOf = (branch: string) => branch.slice(0, branch.lastIndexOf("="));
+  const key = (path: string[]) => [...path].sort().join("\n");
+  let paths = [...new Map(ends.map((path) => [key(path), path])).values()];
+  for (let changed = true; changed; ) {
+    changed = false;
+    // Merge: group by everything but one decision's branch
+    const groups = new Map<string, { rest: string[]; decision: string; choices: Set<string>; members: string[][] }>();
+    for (const path of paths) {
+      for (const branch of path) {
+        const decision = decisionOf(branch);
+        const rest = path.filter((other) => other !== branch);
+        const id = `${decision}\n${key(rest)}`;
+        const group = groups.get(id) ?? { rest, decision, choices: new Set<string>(), members: [] };
+        group.choices.add(branch.slice(decision.length + 1));
+        group.members.push(path);
+        groups.set(id, group);
+      }
+    }
+    for (const group of groups.values()) {
+      const domain = context.decisions.get(group.decision) ?? ["true", "false"];
+      if (!domain.every((choice) => group.choices.has(choice))) continue;
+      const merged = new Set(group.members);
+      paths = [...paths.filter((path) => !merged.has(path)), group.rest];
+      changed = true;
+      break;
+    }
+    // Subsume: drop a path whose branches include all of another's
+    const sets = paths.map((path) => new Set(path));
+    const kept = paths.filter((path, at) =>
+      !paths.some((other, otherAt) => otherAt !== at && other.length < path.length && other.every((branch) => sets[at]!.has(branch))));
+    if (kept.length < paths.length) changed = true;
+    paths = [...new Map(kept.map((path) => [key(path), path])).values()];
+  }
+  return paths;
+}
+
+/**
+ * Where a branch that never completes goes: inside a switch case, on after the switch (its ends, and its paths
+ * when it breaks); anywhere else its ends join the others as before, and its paths stop.
+ */
+function leaveBranch(context: RenderContext, ends: string[], paths: string[][], leaves: "break" | "jump", lastNodeIds: string[]): void {
+  const frame = context.leaving.at(-1);
+  if (frame?.kind !== "switch") {
+    lastNodeIds.push(...ends);
+    return;
+  }
+  frame.nodes.push(...ends);
+  if (leaves === "break") frame.paths.push(...paths);
+}
+
+/** What a path asks of each decision: the branch it takes there. A branch is `<decision id>=<choice>`. */
+function constraints(branches: string[]): Map<string, Set<string>> {
+  const asked = new Map<string, Set<string>>();
+  for (const branch of branches) {
+    const at = branch.lastIndexOf("=");
+    const decision = branch.slice(0, at);
+    const choice = branch.slice(at + 1);
+    const before = asked.get(decision);
+    asked.set(decision, new Set(before && !before.has(choice) ? [] : [choice]));
+  }
+  return asked;
+}
+
+/**
+ * Whether, on the path `fixed` is on, none of `entries` may have run: some choice at each decision the path
+ * leaves open misses every one of them. An if has two branches; a switch has its cases, and none of them unless
+ * it has a default.
+ */
+function mayNoneHaveRun(decisionBranches: Map<string, string[]>, fixed: string[], entries: Array<{ branches: string[] }>): boolean {
+  const path = constraints(fixed);
+  // An entry that cannot run on this path is missed already
+  const needs = entries
+    .filter((entry) => onTheSamePath(fixed, entry.branches))
+    .map((entry) => [...constraints(entry.branches)]);
+  const domain = (decision: string) =>
+    (decisionBranches.get(decision) ?? ["true", "false"]).filter((choice) => path.get(decision)?.has(choice) ?? true);
+
+  // Search only the decisions of an entry not yet missed, so each entry that must run cuts the search short
+  const chosen = new Map<string, string>();
+  const search = (): boolean => {
+    const open = needs.find((need) => !need.some(([decision, choices]) => chosen.has(decision) && !choices.has(chosen.get(decision)!)));
+    if (!open) return true;
+    const [decision, choices] = open.find(([decision]) => !chosen.has(decision)) ?? [];
+    // Every decision it needs is taken its way: it runs
+    if (!decision) return false;
+    for (const choice of domain(decision).filter((choice) => !choices!.has(choice))) {
+      chosen.set(decision, choice);
+      if (search()) return true;
+    }
+    chosen.delete(decision);
+    // Taking its way here leaves the entry to be missed at another of its decisions
+    const way = domain(decision).filter((choice) => choices!.has(choice));
+    for (const choice of way) {
+      chosen.set(decision, choice);
+      if (search()) return true;
+    }
+    chosen.delete(decision);
+    return false;
+  };
+  return search();
+}
+
+/** Whether two steps can both run: at each decision, some choice reaches both. */
+function onTheSamePath(first: string[], second: string[]): boolean {
+  return [...constraints([...first, ...second]).values()].every((choices) => choices.size > 0);
 }
 
 function renderStreamNode(
@@ -962,34 +1148,45 @@ function renderConditionalNode(
   }
 
   const lastNodeIds: string[] = [];
+  const before = context.paths;
+  // The paths that complete a branch, and go on after the conditional
+  const going: string[][] = [];
 
   // A branch that ends the run (return/throw) goes to End instead of
-  // continuing past the conditional.
-  const renderBranch = (nodes: StaticFlowNode[], label: string, exits: boolean): void => {
-    const result = renderNodes(nodes, context, lines);
+  // continuing past the conditional; one that leaves a switch case goes on after the switch.
+  const renderBranch = (nodes: StaticFlowNode[], label: string, exits: boolean, leaves: "break" | "jump" | undefined): void => {
+    const result = onBranch(context, `${decisionId}=${label}`, () => renderNodes(nodes, context, lines));
     if (result.firstNodeId) {
       context.edges.push({ from: decisionId, to: result.firstNodeId, label });
-      if (exits) {
-        for (const id of result.lastNodeIds) context.edges.push({ from: id, to: END_NODE_ID });
-      } else {
-        lastNodeIds.push(...result.lastNodeIds);
-      }
     } else if (exits) {
       context.edges.push({ from: decisionId, to: END_NODE_ID, label });
+      return;
+    }
+    const ends = result.firstNodeId ? result.lastNodeIds : [decisionId];
+    if (exits) {
+      for (const id of ends) context.edges.push({ from: id, to: END_NODE_ID });
+    } else if (leaves) {
+      leaveBranch(context, ends, result.paths, leaves, lastNodeIds);
+    } else {
+      // A branch with no steps goes straight on from the decision
+      for (const id of ends) if (!lastNodeIds.includes(id)) lastNodeIds.push(id);
+      going.push(...result.paths);
     }
   };
 
   // True/consequent branch
   const negated = node.helper === "unless" || node.helper === "unlessOr";
-  renderBranch(node.consequent, negated ? "false" : "true", node.consequentExits === true);
+  renderBranch(node.consequent, negated ? "false" : "true", node.consequentExits === true, node.consequentLeaves);
 
   // False/alternate branch
-  if ((node.alternate && node.alternate.length > 0) || node.alternateExits) {
-    renderBranch(node.alternate ?? [], negated ? "true" : "false", node.alternateExits === true);
+  if ((node.alternate && node.alternate.length > 0) || node.alternateExits || node.alternateLeaves) {
+    renderBranch(node.alternate ?? [], negated ? "true" : "false", node.alternateExits === true, node.alternateLeaves);
   } else {
     // No alternate - decision can skip directly
     lastNodeIds.push(decisionId);
+    going.push(...before.map((path) => [...path, `${decisionId}=${negated ? "true" : "false"}`]));
   }
+  context.paths = joinPaths(context, going);
 
   if (context.opts.sameLevelConditionals && lastNodeIds.length > 0) {
     const mergeId = `merge_${++context.nodeCounter}`;
@@ -1035,32 +1232,36 @@ function renderDecisionNode(
     ? `Not ${node.conditionLabel}`
     : "false";
 
+  const before = context.paths;
+  // The paths that complete a branch, and go on after the decision
+  const going: string[][] = [];
+  const renderBranch = (nodes: StaticFlowNode[], branch: "true" | "false", label: string, leaves: "break" | "jump" | undefined): void => {
+    const result = onBranch(context, `${nodeId}=${branch}`, () => renderNodes(nodes, context, lines));
+    if (result.firstNodeId) {
+      context.edges.push({ from: nodeId, to: result.firstNodeId, label });
+    }
+    const ends = result.firstNodeId ? result.lastNodeIds : [nodeId];
+    if (leaves) {
+      leaveBranch(context, ends, result.paths, leaves, lastNodeIds);
+    } else {
+      // A branch with no steps goes straight on from the decision
+      for (const id of ends) if (!lastNodeIds.includes(id)) lastNodeIds.push(id);
+      going.push(...result.paths);
+    }
+  };
+
   // True/consequent branch
-  const trueResult = renderNodes(node.consequent, context, lines);
-  if (trueResult.firstNodeId) {
-    context.edges.push({
-      from: nodeId,
-      to: trueResult.firstNodeId,
-      label: trueBranchLabel,
-    });
-    lastNodeIds.push(...trueResult.lastNodeIds);
-  }
+  renderBranch(node.consequent, "true", trueBranchLabel, node.consequentLeaves);
 
   // False/alternate branch
-  if (node.alternate && node.alternate.length > 0) {
-    const falseResult = renderNodes(node.alternate, context, lines);
-    if (falseResult.firstNodeId) {
-      context.edges.push({
-        from: nodeId,
-        to: falseResult.firstNodeId,
-        label: falseBranchLabel,
-      });
-      lastNodeIds.push(...falseResult.lastNodeIds);
-    }
+  if ((node.alternate && node.alternate.length > 0) || node.alternateLeaves) {
+    renderBranch(node.alternate ?? [], "false", falseBranchLabel, node.alternateLeaves);
   } else {
     // No alternate - decision can skip directly
     lastNodeIds.push(nodeId);
+    going.push(...before.map((path) => [...path, `${nodeId}=false`]));
   }
+  context.paths = joinPaths(context, going);
 
   if (context.opts.sameLevelConditionals && lastNodeIds.length > 0) {
     const mergeId = `merge_${++context.nodeCounter}`;
@@ -1095,23 +1296,76 @@ function renderSwitchNode(
 
   const lastNodeIds: string[] = [];
 
-  // Each case branch
-  for (const caseClause of node.cases) {
-    if (caseClause.body.length === 0) continue;
+  // A choice is the case the switch enters at; with no default, it may match none. A case runs on into the next
+  // when it falls through, on the paths that got to its end
+  const cases = node.cases;
+  const choice = (caseIndex: number) => (cases[caseIndex]!.isDefault ? "default" : String(caseIndex));
+  const hasDefault = cases.some((caseClause) => caseClause.isDefault);
+  const domain = [...cases.map((_, caseIndex) => choice(caseIndex)), ...(hasDefault ? [] : ["<none>"])];
+  context.decisions.set(switchId, domain);
+  // A graph from before exits were recorded: each case runs to its end, then leaves or falls through
+  const exitsOf = (caseIndex: number) => {
+    const caseClause = cases[caseIndex]!;
+    return caseClause.exits ?? (caseClause.fallsThrough ? [] : [{ at: caseClause.body.length, afterSwitch: true }]);
+  };
 
-    const caseResult = renderNodes(caseClause.body, context, lines);
-    if (caseResult.firstNodeId) {
-      const caseLabel = caseClause.isDefault
-        ? "default"
-        : truncate(caseClause.value ?? "", 15);
-      context.edges.push({
-        from: switchId,
-        to: caseResult.firstNodeId,
-        label: caseLabel,
-      });
-      lastNodeIds.push(...caseResult.lastNodeIds);
-    }
+  const before = context.paths;
+  // The paths that go on after the switch
+  const after: string[][] = [];
+  if (!hasDefault) {
+    lastNodeIds.push(switchId);
+    after.push(...before.map((path) => [...path, `${switchId}=<none>`]));
   }
+  const frame: RenderContext["leaving"][number] = { kind: "switch", nodes: [], paths: [] };
+  context.leaving.push(frame);
+
+  // What falls into the next case: the paths that reach the end of this one, and the ends of its steps
+  let fallingPaths: string[][] = [];
+  let falling: Array<{ from: string; label?: string }> = [];
+  for (const [caseIndex, caseClause] of cases.entries()) {
+    const caseLabel = caseClause.isDefault ? "default" : truncate(caseClause.value ?? "", 15);
+    context.paths = [...fallingPaths, ...before.map((path) => [...path, `${switchId}=${choice(caseIndex)}`])];
+    // Where control is before the next steps: the switch entering the case, or the ends of the steps before them
+    let frontier = [...falling, { from: switchId, label: caseLabel }];
+    const body = caseClause.body;
+    const exits = exitsOf(caseIndex);
+    const leaveAt = (position: number) => {
+      for (const exit of exits.filter((candidate) => candidate.at === position)) {
+        lastNodeIds.push(...frontier.map((entry) => entry.from));
+        // The case ends here on every path that gets this far: it neither falls through nor runs on
+        if (position === body.length && !caseClause.fallsThrough) {
+          if (exit.afterSwitch) after.push(...context.paths);
+          context.paths = [];
+          continue;
+        }
+        // Otherwise it leaves here on some paths, and runs on on others
+        const leave = `${switchId}_exit_${caseIndex}_${position}`;
+        context.decisions.set(leave, ["stop", "go"]);
+        if (exit.afterSwitch) after.push(...context.paths.map((path) => [...path, `${leave}=stop`]));
+        context.paths = context.paths.map((path) => [...path, `${leave}=go`]);
+      }
+    };
+    leaveAt(0);
+    const cuts = [...new Set([0, ...exits.map((exit) => exit.at), body.length])].sort((first, second) => first - second);
+    for (let at = 0; at + 1 < cuts.length; at++) {
+      const [from, to] = [cuts[at]!, cuts[at + 1]!];
+      const segment = renderNodes(body.slice(from, to), context, lines);
+      if (segment.firstNodeId) {
+        for (const entry of frontier) context.edges.push({ from: entry.from, to: segment.firstNodeId, ...(entry.label ? { label: entry.label } : {}) });
+        frontier = segment.lastNodeIds.map((id) => ({ from: id }));
+      }
+      leaveAt(to);
+    }
+    // Steps that run on into the next case reach it by falling through; the switch enters it by its own labels
+    fallingPaths = caseClause.fallsThrough ? context.paths : [];
+    falling = caseClause.fallsThrough
+      ? frontier.map((entry) => (entry.from === switchId ? entry : { from: entry.from, label: "falls through" }))
+      : [];
+  }
+  context.leaving.pop();
+  lastNodeIds.push(...frame.nodes);
+  after.push(...frame.paths);
+  context.paths = joinPaths(context, after);
 
   // If no cases with bodies, switch itself is the end
   if (lastNodeIds.length === 0) {
@@ -1120,7 +1374,7 @@ function renderSwitchNode(
 
   return {
     firstNodeId: switchId,
-    lastNodeIds,
+    lastNodeIds: [...new Set(lastNodeIds)],
   };
 }
 
@@ -1139,7 +1393,10 @@ function renderLoopNode(
   // Loop body (mark context so step labels get "per-iteration")
   const prevInLoop = context.inLoop;
   context.inLoop = { loopType: node.loopType, iterSource: node.iterSource };
+  // A break in the body leaves the loop, not a switch around it
+  context.leaving.push({ kind: "loop", nodes: [], paths: [] });
   const bodyResult = renderNodes(node.body, context, lines);
+  context.leaving.pop();
   context.inLoop = prevInLoop;
 
   // Connect loop start to body

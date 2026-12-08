@@ -31,7 +31,9 @@ export default [
 ];
 ```
 
-`recommended-strict` is the same rule set as `recommended`, but upgrades `awaitly/result-require-handling` from `warn` to `error`.
+`recommended-strict` is the same rule set as `recommended`, with every rule an error, plus `awaitly/error-require-discriminant` and `awaitly/result-no-rethrow`.
+
+The plugin supports ESLint 9 and 10.
 
 ### oxlint
 
@@ -202,6 +204,24 @@ await workflow.run('my-run', async ({ step }) => { ... }, { onEvent: handler });
 ```
 
 Detected option keys: `cache`, `deps`, `onEvent`, `resumeState`, `snapshot`, `serialization`, `snapshotSerialization`, `onUnknownSteps`, `onDefinitionChange`, `onError`, `onBeforeStart`, `onBeforeStep`, `onAfterStep`, `shouldRun`, `createContext`, `signal`, `strict`, `catchUnexpected`, `description`, `markdown`, `streamStore`.
+
+### `awaitly/result-no-rethrow` (error in strict)
+
+Flags a failed Result turned back into a throw. The failure was in the return type, where the compiler and the caller could see it; a throw puts it back in `catch (error: unknown)`. Turn it on while code moves from throws to Results: it stops new throw-backs while the old ones are paid down.
+
+```typescript
+// BAD
+const saved = await saveUser(user);
+if (!saved.ok) throw saved.cause;
+
+// GOOD - hand the failure on
+if (!saved.ok) return saved;
+
+// GOOD - map it to your own error
+if (!saved.ok) return err({ type: 'USER_NOT_SAVED', cause: saved.cause });
+```
+
+Any other throw under the check, such as `throw new Error('unreachable')`, is left alone.
 
 ## Why These Rules?
 

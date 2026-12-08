@@ -65,6 +65,8 @@ The default command writes `<basename>.workflow.md` next to the source and print
 
 When you omit `--format` and `--railway`, the CLI picks the diagram: railway (`flowchart LR`) for linear happy paths, Mermaid flowchart for branches, loops, parallel, race, and sagas with `compensate` (so the diagram shows each rollback path). Pass `--format=mermaid` or `--railway` to lock the choice.
 
+In a saga diagram, each step's failure points to the undos that may have run before it, in the order they run. The analyzer follows the branches: steps on two branches of an `if`, or in two cases of a `switch`, never undo each other. A step after `if (skip) { ...; break; }` runs only when that branch did not. A case that falls through carries its steps into the next case. A failure with nothing compensable before it goes straight to the original error.
+
 ```bash
 # Writes checkout.workflow.md and prints the diagram
 npx awaitly-analyze ./src/workflows/checkout.ts

@@ -908,6 +908,11 @@ function analyzeNode(
     return awaited;
   }
 
+  // A labelled statement (outer: switch ..., outer: for ...) is its statement
+  if (Node.isLabeledStatement(node)) {
+    return analyzeNode(node.getStatement(), opts, warnings, stats, sagaContext, context);
+  }
+
   // Handle parenthesized expression (e.g., (step(...)))
   if (Node.isParenthesizedExpression(node)) {
     return analyzeNode(node.getExpression(), opts, warnings, stats, sagaContext, context);
@@ -922,6 +927,26 @@ function analyzeNode(
       }
     }
     return results;
+  }
+
+  // Handle assignment to a variable declared earlier (payee = await step(...), payee ??= await step(...))
+  if (Node.isBinaryExpression(node) && isAssignmentOperator(node.getOperatorToken().getText())) {
+    const operator = node.getOperatorToken().getText();
+    const assigned = analyzeNode(node.getRight(), opts, warnings, stats, sagaContext, context);
+    if (operator === "=" || assigned.length === 0) return assigned;
+    // ??=, ||= and &&= run their right side only when the left side lets them: a conditional with no else
+    stats.conditionalCount++;
+    const target = node.getLeft().getText();
+    const condition = operator === "??=" ? `${target} == null` : operator === "||=" ? `!${target}` : target;
+    return [{
+      id: generateId(),
+      type: "conditional",
+      condition,
+      helper: null,
+      derivedId: deriveIdFromExpression(condition),
+      consequent: assigned,
+      location: opts.includeLocations ? getLocation(node) : undefined,
+    }];
   }
 
   // Handle individual variable declaration (for nested function expressions)
@@ -1177,6 +1202,13 @@ function analyzeTryStatement(
  * the body reads as an AsExpression, no known pattern matches, and the scope
  * renders with no children at all.
  */
+/** `=` and the assignments that may assign: `??=`, `||=`, `&&=`. Not `+=` and the like, which compute. */
+const ASSIGNMENT_OPERATORS = new Set(["=", "??=", "||=", "&&="]);
+
+function isAssignmentOperator(operator: string): boolean {
+  return ASSIGNMENT_OPERATORS.has(operator);
+}
+
 function unwrapExpression(node: Node): Node {
   const { Node } = loadTsMorph();
   let current = node;
@@ -3314,6 +3346,13 @@ function analyzeIfStatement(
   // ends the run, so it is drawn to End even when it runs no operation.
   const consequentExits = Boolean(context.durableContexts) && endsRun(thenStatement);
   const alternateExits = Boolean(context.durableContexts) && elseStatement !== undefined && endsRun(elseStatement);
+  // A branch that never completes (break, continue, return, throw): what follows the if runs only on the other
+  const consequentLeaves = branchLeaves(thenStatement);
+  const alternateLeaves = elseStatement ? branchLeaves(elseStatement) : undefined;
+  const leaves = {
+    ...(consequentLeaves ? { consequentLeaves } : {}),
+    ...(alternateLeaves ? { alternateLeaves } : {}),
+  };
 
   // Always count conditionals when inside workflow callback (for tree-sitter parity)
   // Only return undefined (no node) if no content, but still count it
@@ -3362,6 +3401,7 @@ function analyzeIfStatement(
       alternate,
       location: opts.includeLocations ? getLocation(node) : undefined,
       conditionType,
+      ...leaves,
     };
   }
 
@@ -3380,6 +3420,7 @@ function analyzeIfStatement(
     conditionType,
     ...(consequentExits ? { consequentExits } : {}),
     ...(alternateExits ? { alternateExits } : {}),
+    ...leaves,
   };
 }
 
@@ -3440,6 +3481,139 @@ function extractStepIfInfo(
   return { decisionId, conditionLabel, condition };
 }
 
+/** How control leaves a run of statements. `labels`: the labels a `break`/`continue` jumps to and that are not in it. */
+interface Flow {
+  completes: boolean;
+  returns: boolean;
+  throws: boolean;
+  breaks: boolean;
+  continues: boolean;
+  labels: Set<string>;
+}
+
+const flowNone = (): Flow => ({ completes: false, returns: false, throws: false, breaks: false, continues: false, labels: new Set() });
+
+/** The ways out of either of two flows. */
+function either(first: Flow, second: Flow): Flow {
+  return {
+    completes: first.completes || second.completes,
+    returns: first.returns || second.returns,
+    throws: first.throws || second.throws,
+    breaks: first.breaks || second.breaks,
+    continues: first.continues || second.continues,
+    labels: new Set([...first.labels, ...second.labels]),
+  };
+}
+
+/** The flow of statements run one after another: each runs only if the one before it completed. */
+function flowOfSequence(statements: Node[]): Flow {
+  let flow: Flow = { ...flowNone(), completes: true };
+  for (const statement of statements) {
+    if (!flow.completes) break;
+    const next = flowOf(statement);
+    flow = { ...either(flow, next), completes: next.completes };
+  }
+  return flow;
+}
+
+/** How control may leave a statement: by completing, or by a return, throw, break or continue. */
+function flowOf(statement: Node): Flow {
+  const { Node } = loadTsMorph();
+  const jump = (kind: "breaks" | "continues", label: string | undefined): Flow =>
+    label ? { ...flowNone(), labels: new Set([label]) } : { ...flowNone(), [kind]: true };
+
+  if (Node.isBlock(statement)) return flowOfSequence(statement.getStatements());
+  if (Node.isReturnStatement(statement)) return { ...flowNone(), returns: true };
+  if (Node.isThrowStatement(statement)) return { ...flowNone(), throws: true };
+  if (Node.isBreakStatement(statement)) return jump("breaks", statement.getLabel()?.getText());
+  if (Node.isContinueStatement(statement)) return jump("continues", statement.getLabel()?.getText());
+  if (Node.isIfStatement(statement)) {
+    const otherwise = statement.getElseStatement();
+    return either(flowOf(statement.getThenStatement()), otherwise ? flowOf(otherwise) : { ...flowNone(), completes: true });
+  }
+  if (Node.isTryStatement(statement)) {
+    const tried = flowOf(statement.getTryBlock());
+    const catchClause = statement.getCatchClause();
+    // A throw in the try block lands in the catch block, which may run whenever anything in the try throws
+    const body = catchClause && mayThrow(statement.getTryBlock()) ? either({ ...tried, throws: false }, flowOf(catchClause.getBlock())) : tried;
+    const finallyBlock = statement.getFinallyBlock();
+    if (!finallyBlock) return body;
+    const finished = flowOf(finallyBlock);
+    // A finally block that does not complete overrides how the try left; one that does keeps it
+    return finished.completes ? { ...either(body, finished), completes: body.completes } : finished;
+  }
+  if (Node.isLabeledStatement(statement)) {
+    const label = statement.getLabel().getText();
+    const inner = flowOf(statement.getStatement());
+    if (!inner.labels.has(label)) return inner;
+    const labels = new Set(inner.labels);
+    labels.delete(label);
+    return { ...inner, completes: true, labels };
+  }
+  if (
+    Node.isForStatement(statement) || Node.isWhileStatement(statement) || Node.isDoStatement(statement) ||
+    Node.isForInStatement(statement) || Node.isForOfStatement(statement)
+  ) {
+    const body = flowOf(statement.getStatement());
+    const condition = Node.isForStatement(statement) ? statement.getCondition() : Node.isForInStatement(statement) || Node.isForOfStatement(statement) ? undefined : statement.getExpression();
+    // `while (true)` and `for (;;)` end only by a jump out
+    const endless = (Node.isForStatement(statement) && !condition) || condition?.getText() === "true";
+    // A do body runs first, so the loop ends by its condition only when the body reaches it
+    const reachesCondition = !Node.isDoStatement(statement) || body.completes || body.continues;
+    return { ...body, completes: (!endless && reachesCondition) || body.breaks, breaks: false, continues: false };
+  }
+  if (Node.isSwitchStatement(statement)) {
+    const clauses = statement.getClauses();
+    // Entering at each case runs it and the cases after it, until something leaves
+    const runs = clauses.map((_, at) => flowOfSequence(clauses.slice(at).flatMap((clause) => clause.getStatements())));
+    const flow = runs.reduce(either, flowNone());
+    const hasDefault = clauses.some((clause) => Node.isDefaultClause(clause));
+    return { ...flow, completes: flow.completes || flow.breaks || !hasDefault, breaks: false };
+  }
+  return { ...flowNone(), completes: true };
+}
+
+/**
+ * How a branch that never completes leaves: `break` when it may break out of the enclosing switch or loop, and
+ * so go on after it; `jump` when it only returns, throws or continues. Nothing for a branch that may complete.
+ */
+function branchLeaves(statement: Node): "break" | "jump" | undefined {
+  const flow = flowOf(statement);
+  if (flow.completes) return undefined;
+  return flow.breaks ? "break" : "jump";
+}
+
+/**
+ * Whether the analyzed if accounts for every way a statement leaves its case: each branch either never completes
+ * (and is marked so) or never leaves.
+ */
+function exitsExplained(statement: Node, analyzed: StaticFlowNode[]): boolean {
+  const { Node } = loadTsMorph();
+  if (!Node.isIfStatement(statement) || analyzed.length !== 1) return false;
+  const [only] = analyzed;
+  if (only!.type !== "conditional" && only!.type !== "decision") return false;
+  const otherwise = statement.getElseStatement();
+  return [statement.getThenStatement(), ...(otherwise ? [otherwise] : [])].every((branch) => {
+    const flow = flowOf(branch);
+    return !flow.completes || !leavesCase(flow);
+  });
+}
+
+/** Whether a flow may leave the switch case it is in. */
+function leavesCase(flow: Flow): boolean {
+  return flow.returns || flow.throws || flow.breaks || flow.continues || flow.labels.size > 0;
+}
+
+/** Whether running a statement may throw: it throws, calls, awaits, constructs or reads a property. */
+function mayThrow(statement: Node): boolean {
+  const { Node } = loadTsMorph();
+  const throwing = (node: Node) =>
+    Node.isThrowStatement(node) || Node.isCallExpression(node) || Node.isNewExpression(node) || Node.isAwaitExpression(node) ||
+    Node.isPropertyAccessExpression(node) || Node.isElementAccessExpression(node) || Node.isYieldExpression(node) ||
+    Node.isTaggedTemplateExpression(node);
+  return throwing(statement) || statement.getDescendants().some(throwing);
+}
+
 function analyzeSwitchStatement(
   node: Node,
   opts: Required<AnalyzerOptions>,
@@ -3466,11 +3640,23 @@ function analyzeSwitchStatement(
 
     const statements = clause.getStatements();
     const body: StaticFlowNode[] = [];
+    // Where in the body control may leave the case, other than by an if branch marked as leaving
+    const exits = new Map<number, boolean>();
+    const exitAt = (at: number, afterSwitch: boolean) => exits.set(at, (exits.get(at) ?? false) || afterSwitch);
+    let completes = true;
 
     for (const statement of statements) {
+      // Statements after an unconditional break, return, throw or continue never run
+      if (!completes) break;
       const analyzed = analyzeNode(statement, opts, warnings, stats, sagaContext, context);
       body.push(...analyzed);
+      const flow = flowOf(statement);
+      if (leavesCase(flow) && !exitsExplained(statement, analyzed)) exitAt(body.length, flow.breaks);
+      completes = flow.completes;
     }
+    const isLast = clause === clauses[clauses.length - 1];
+    // The last case leaves the switch when it runs off its end
+    if (isLast && completes) exitAt(body.length, true);
 
     if (body.length > 0) {
       hasSteps = true;
@@ -3480,6 +3666,8 @@ function analyzeSwitchStatement(
       value,
       isDefault,
       body,
+      ...(!isLast && completes ? { fallsThrough: true } : {}),
+      exits: [...exits].map(([at, afterSwitch]) => ({ at, afterSwitch })),
     });
   }
 

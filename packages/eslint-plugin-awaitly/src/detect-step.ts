@@ -1,6 +1,6 @@
 import type { SourceCode, Scope } from 'eslint';
 import { findVariable } from './bindings.js';
-import { boundStepsParam, isDepsFirstRunCallback, staticPropertyName, workflowContextParam } from './workflow-context.js';
+import { boundStepsParam, isAwaitlyModule, isDepsFirstRunCallback, runCallee, staticPropertyName, workflowContextParam } from './workflow-context.js';
 import type {
   ArrowFunctionExpression,
   CallExpression,
@@ -26,8 +26,8 @@ function isFunctionNode(node: Node): node is FunctionNode {
  * Names bound by the callback's static context properties.
  * Defaults and quoted keys do not change which property is being bound.
  */
-function workflowContextAliases(fn: FunctionNode, key: string): string[] {
-  const first = workflowContextParam(fn);
+function workflowContextAliases(fn: FunctionNode, key: string, sourceCode: SourceCode): string[] {
+  const first = workflowContextParam(fn, sourceCode);
   if (!first || first.type !== 'ObjectPattern') return [];
   const aliases: string[] = [];
   for (const property of first.properties) {
@@ -53,7 +53,7 @@ function workflowBindings(root: Node, key: string, sourceCode: SourceCode): Set<
   while (scope) {
     if (isFunctionNode(scope.block)) {
       const fn = scope.block;
-      for (const alias of workflowContextAliases(fn, key)) {
+      for (const alias of workflowContextAliases(fn, key, sourceCode)) {
         // Look up only candidate aliases, rather than scanning every local and
         // global variable once per call expression.
         let bindingScope: Scope.Scope | null = origin;
@@ -89,6 +89,58 @@ export function stepNamesAt(node: Node, sourceCode: SourceCode): ReadonlySet<str
   return names;
 }
 
+const WORKFLOW_FACTORY = /^create\w*Workflow$/;
+
+
+/**
+ * A call to a workflow factory imported from awaitly, `createWorkflow(...)`, `createSagaWorkflow(...)`, under
+ * any local name, or through a namespace: `aw.createWorkflow(...)`.
+ */
+function isWorkflowFactoryCall(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  if (node?.type !== 'CallExpression') return false;
+  const callee = node.callee;
+  const local = callee.type === 'Identifier' ? callee : callee.type === 'MemberExpression' && callee.object.type === 'Identifier' ? callee.object : undefined;
+  if (!local) return false;
+  const def = findVariable(sourceCode, local)?.defs[0];
+  if (def?.type !== 'ImportBinding' || def.parent.type !== 'ImportDeclaration' || !isAwaitlyModule(def.parent.source.value)) return false;
+  if (callee.type === 'Identifier') {
+    return def.node.type === 'ImportSpecifier' && def.node.imported.type === 'Identifier' && WORKFLOW_FACTORY.test(def.node.imported.name);
+  }
+  return def.node.type === 'ImportNamespaceSpecifier' && WORKFLOW_FACTORY.test(staticPropertyName(callee as never) ?? '');
+}
+
+/** Whether `.run` is on a workflow made by an awaitly factory, held in a variable or chained. */
+function isFactoryWorkflowRun(callee: Node, sourceCode: SourceCode): boolean {
+  if (callee.type !== 'MemberExpression') return false;
+  const receiver = callee.object;
+  if (isWorkflowFactoryCall(receiver, sourceCode)) return true;
+  if (receiver.type !== 'Identifier') return false;
+  const def = findVariable(sourceCode, receiver)?.defs[0];
+  return def?.type === 'Variable' && isWorkflowFactoryCall(def.node.init, sourceCode);
+}
+
+/**
+ * A `run(fn)` or `workflow.run(fn)` callback that reaches the workflow context other than through a `step`
+ * binding: `({ deps }) => ...`, or `(ctx) => ctx.step(...)` with the context kept whole.
+ */
+function isRunCallback(fn: FunctionNode, sourceCode: SourceCode): boolean {
+  const parent = (fn as Node & { parent?: Node }).parent;
+  if (parent?.type !== 'CallExpression' || !parent.arguments.includes(fn as never)) return false;
+  const callee = parent.callee;
+  const kind = runCallee(callee, sourceCode);
+  if (!kind) return false;
+  if (kind === 'awaitly' || isFactoryWorkflowRun(callee, sourceCode)) return true;
+  if (workflowContextAliases(fn, 'deps', sourceCode).length > 0) return true;
+  const context = workflowContextParam(fn, sourceCode);
+  if (context?.type !== 'Identifier') return false;
+  const variable = sourceCode.getDeclaredVariables(fn).find((declared) => declared.name === context.name);
+  return variable?.references.some((reference) => {
+    const parent = (reference.identifier as Node & { parent?: Node }).parent;
+    return parent?.type === 'MemberExpression' && parent.object === reference.identifier &&
+      ['step', 'deps'].includes(staticPropertyName(parent) ?? '');
+  }) ?? false;
+}
+
 /**
  * Concurrency advice is actionable when a context step binding is visible, or
  * inside deps-first `run(deps, fn)`, whose second parameter offers `step`.
@@ -97,7 +149,7 @@ export function isInsideWorkflowCallback(node: Node, sourceCode: SourceCode): bo
   if (workflowStepBindings(node, sourceCode).size > 0) return true;
   let scope: Scope.Scope | null = sourceCode.getScope(node);
   while (scope) {
-    if (isFunctionNode(scope.block) && isDepsFirstRunCallback(scope.block)) return true;
+    if (isFunctionNode(scope.block) && (isDepsFirstRunCallback(scope.block, sourceCode) || isRunCallback(scope.block, sourceCode))) return true;
     scope = scope.upper;
   }
   return false;
@@ -115,7 +167,7 @@ export function isBoundStepCall(node: CallExpression, sourceCode: SourceCode): b
   if (id.type !== 'Identifier') return false;
   const def = findVariable(sourceCode, id)?.defs[0];
   if (def?.type !== 'Parameter' || !isFunctionNode(def.node)) return false;
-  const param = boundStepsParam(def.node);
+  const param = boundStepsParam(def.node, sourceCode);
   if (!param || param.type !== (viaObject ? 'Identifier' : 'ObjectPattern')) return false;
   const [start, end] = param.range ?? [0, -1];
   const [nameStart, nameEnd] = def.name.range ?? [-1, -1];

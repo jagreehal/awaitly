@@ -8,10 +8,12 @@ import { stepNamesAt } from '../detect-step.js';
  * Detects step() calls whose Result is discarded without handling.
  * Results should be assigned or their status checked.
  *
- * BAD:  step(() => fetchUser());             - Result ignored
- * BAD:  await step(() => fetchUser());       - Awaited but ignored
+ * BAD:  step(() => fetchUser());             - never awaited: its failure is lost
+ * BAD:  await step.allSettled('x', { ... }); - its results, failures included, are discarded
  * GOOD: const result = await step(() => fetchUser());
  * GOOD: return step(() => fetchUser());
+ * GOOD: await step('check', () => checked(input)); - an awaited step unwraps its value and
+ *       exits the workflow on a failure, so a step run only for that need not be kept
  */
 
 const STEP_METHODS = new Set(['step', 'try', 'retry', 'withTimeout', 'fromResult', 'race', 'all', 'allSettled', 'map', 'withFallback', 'withResource', 'workflow']);
@@ -38,6 +40,12 @@ function isStepCall(node: CallExpression, context: Rule.RuleContext): boolean {
   }
 
   return false;
+}
+
+/** step.allSettled() answers with every result instead of exiting on a failure. */
+function returnsSettledResults(node: CallExpression): boolean {
+  const { callee } = node;
+  return callee.type === 'MemberExpression' && callee.property.type === 'Identifier' && callee.property.name === 'allSettled';
 }
 
 function isProperlyHandled(node: CallExpression, parent: Node | null): boolean {
@@ -86,6 +94,9 @@ function isProperlyHandled(node: CallExpression, parent: Node | null): boolean {
   // Awaited - need to check the parent of await
   if (parent.type === 'AwaitExpression') {
     const awaitParent = (parent as unknown as { parent?: Node }).parent || null;
+    // An awaited step that is not kept has still been handled: a failure exits the workflow. Not so
+    // step.allSettled(), which answers with every result, failures included, and exits on none
+    if (awaitParent?.type === 'ExpressionStatement') return !returnsSettledResults(node);
     return isProperlyHandled(parent as unknown as CallExpression, awaitParent);
   }
 

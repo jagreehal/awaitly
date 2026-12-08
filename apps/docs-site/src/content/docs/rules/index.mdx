@@ -149,13 +149,13 @@ Use workflow.run(...) instead of calling workflow(...) as a function. The callab
 
 ### `workflow-no-dynamic-import` \{#workflow-no-dynamic-import\}
 
-Disallow dynamic import() and require(). Use static imports for predictable bundling and tree-shaking.
+Disallow dynamic import() and require() inside workflow callbacks. Use static imports, so the workflow can be traced.
 
 - **ESLint rule:** `awaitly/workflow-no-dynamic-import`
 
 ```text
-Dynamic import() is not allowed. Use static import instead.
-require() is not allowed. Use static import instead.
+Dynamic import() in a workflow is not allowed. Use a static import at the top of the file instead.
+require() in a workflow is not allowed. Use a static import at the top of the file instead.
 ```
 
 ### `workflow-unreadable-condition` \{#workflow-unreadable-condition\}
@@ -235,6 +235,16 @@ Disallow direct ok()/err() calls inside workflow callbacks. Steps unwrap Results
 
 ```text
 Do not call ok()/err() directly inside a workflow callback. Return raw values; steps unwrap Results automatically.
+```
+
+### `result-no-rethrow` \{#result-no-rethrow\}
+
+Disallow turning a failed Result back into a throw. Return the failure, or map it to your own error with err().
+
+- **ESLint rule:** `awaitly/result-no-rethrow`
+
+```text
+'{{name}}' failed as a Result, and is thrown again here: its error type is lost to the caller. Return it ('return {{name}}'), or map it to your own error with err().
 ```
 
 ## `error-*`

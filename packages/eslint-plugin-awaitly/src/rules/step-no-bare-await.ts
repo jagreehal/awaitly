@@ -1,6 +1,6 @@
 import type { Rule } from 'eslint';
 import type { AwaitExpression, CallExpression, MemberExpression, Node } from 'estree';
-import { depsNamesAt, stepNamesAt } from '../detect-step.js';
+import { depsNamesAt, isInsideWorkflowCallback, stepNamesAt } from '../detect-step.js';
 
 function isDepsCall(node: CallExpression, context: Rule.RuleContext): boolean {
   if (node.callee.type !== 'MemberExpression') return false;
@@ -46,6 +46,8 @@ const rule: Rule.RuleModule = {
       AwaitExpression(node: AwaitExpression) {
         if (!node.argument || node.argument.type !== 'CallExpression') return;
         if (!isDepsCall(node.argument, context)) return;
+        // Outside a workflow callback there is no step engine: a plain fn(args, deps) awaits its deps as it should
+        if (!isInsideWorkflowCallback(node, context.sourceCode)) return;
         if (isInsideStepCall(node, context)) return;
         context.report({ node, messageId: 'noBareAwait' });
       },

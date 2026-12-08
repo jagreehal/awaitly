@@ -18,6 +18,18 @@ function verify(code: string, rules: Record<string, 'error' | 'warn'>) {
 }
 
 describe('new slug rules', () => {
+  describe('workflow-no-callable-form', () => {
+    it('leaves awaitly run alone under the name it is imported as', () => {
+      const good = `import { run as execute } from 'awaitly'; execute(async ({ step }) => step('a', () => a()));`;
+      expect(verify(good, { 'awaitly/workflow-no-callable-form': 'error' })).toHaveLength(0);
+    });
+    it('reports another export imported as run', () => {
+      const bad = `import { createWorkflow as run } from 'other'; const w = run('w', {}); w(async ({ step }) => step('a', () => a()));`;
+      expect(verify(bad, { 'awaitly/workflow-no-callable-form': 'error' })).toHaveLength(1);
+    });
+  });
+
+
   describe('step-no-bare-await', () => {
     it('flags bare await deps.fn() outside step()', () => {
       const bad = `async function x({ step, deps }) { await deps.fetchUser('1'); }`;
@@ -26,6 +38,15 @@ describe('new slug rules', () => {
     it('allows await on a step() that wraps deps.fn()', () => {
       const good = `async function x({ step, deps }) { await step('fetchUser', () => deps.fetchUser('1')); }`;
       expect(verify(good, { 'awaitly/step-no-bare-await': 'error' })).toHaveLength(0);
+    });
+    // fn(args, deps = defaultDeps) is a plain function with no step engine: there is nothing to make it visible to
+    it('leaves a function that is not a workflow alone', () => {
+      const good = `export const saveCost = async ({ id }, deps = defaultDeps) => { const found = await deps.findCost(id); return found; };`;
+      expect(verify(good, { 'awaitly/step-no-bare-await': 'error' })).toHaveLength(0);
+    });
+    it('flags bare await deps.fn() in a deps-first run()', () => {
+      const bad = `run(deps, async (step) => { await deps.fetchUser('1'); });`;
+      expect(verify(bad, { 'awaitly/step-no-bare-await': 'error' })).toHaveLength(1);
     });
   });
 
