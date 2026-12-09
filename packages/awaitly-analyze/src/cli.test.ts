@@ -7,7 +7,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawn, spawnSync } from "child_process";
 import { parseArgs } from "./cli";
-import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { fileURLToPath } from "url";
 
@@ -849,5 +850,19 @@ describe("--watch flag parsing", () => {
     expect(options.watch).toBe(true);
     expect(options.showKeys).toBe(true);
     expect(options.direction).toBe("LR");
+  });
+
+  // npm puts the CLI on the PATH as a link with no extension, node_modules/.bin/awaitly-analyze
+  it("runs through the link npm puts in node_modules/.bin", () => {
+    const binDir = mkdtempSync(join(tmpdir(), "awaitly-analyze-bin-"));
+    const link = join(binDir, "awaitly-analyze");
+    symlinkSync(CLI_PATH, link);
+    try {
+      const result = spawnSync("node", [link, "--help"], { encoding: "utf-8" });
+      expect(result.stdout).toContain("awaitly-analyze");
+      expect(result.status).toBe(0);
+    } finally {
+      rmSync(binDir, { recursive: true, force: true });
+    }
   });
 });
