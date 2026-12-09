@@ -83,6 +83,83 @@ const result = await checkoutSaga.run(async ({ step, deps }) => {
 });
 ```
 
+## Designing steps you can undo
+
+A compensation undoes what its step did, and only that. Four things it cannot do on its own.
+
+### A step that fails has nothing to undo
+
+A compensation is recorded when its step succeeds. A step that writes and then fails, such as a save that writes a record and then copies it elsewhere, leaves the write behind, and no compensation runs for it. Make the step clean up after itself. Give the record its id before the write, so you know what to take away:
+
+```typescript
+/** A new order saved, or nothing of it left. */
+const orderSaved = async (order: Order): AsyncResult<Order, SaveFailed> => {
+  const saved = await saveOrder(order); // writes, then copies to the warehouse: can fail after the write
+  if (saved.ok) return saved;
+  await removeOrder(order.id); // the id was set before the save
+
+  return saved;
+};
+
+const checkout = createSagaWorkflow('checkout', { orderSaved, /* ... */ });
+
+await checkout.run(async ({ step, deps }) => {
+  const order = newOrder(items); // its id is known now
+  await step('saveOrder', () => deps.orderSaved(order), {
+    compensate: () => removeOrder(order.id),
+  });
+});
+```
+
+If the clean-up can fail too, answer with a failure of your own that says so, as a failed compensation does.
+
+### Undo what the step changed elsewhere
+
+A write can change other records: a copy saved somewhere else, a flag recalculated on a related record. Deleting the record a step made leaves those behind. The compensation undoes them too: it takes away the copies, and recalculates what the write recalculated.
+
+### Undo only what the step changed
+
+A compensation that puts back a whole record, as it was read before the step, also takes back what other requests changed on it meanwhile. Undo the change itself: pull the one value the step added, decrement what it incremented.
+
+```typescript
+// Puts back what other requests changed since `before` was read
+compensate: () => Users.replaceOne({ _id: user.id }, before),
+
+// Takes back the step's own change, and nothing else
+compensate: () => Users.updateOne({ _id: user.id }, { $pull: { orderIds: order.id } }),
+```
+
+### Put what cannot be undone last
+
+An email that was sent, or a payment to an outside party, cannot be taken back. Run it after every step that can fail. Keep the record it needs in an earlier step with its own compensation, so a failure before the email takes the record away, and none after it can:
+
+```typescript
+const user = await step('saveUser', () => deps.saveUser(newUser), {
+  compensate: (made) => deps.removeUser(made.id),
+});
+await step('saveContract', () => deps.saveContract(contract), {
+  compensate: (made) => deps.removeContract(made.id),
+});
+// Last: nothing after it can fail and undo the user it was sent to
+await step('invite', () => deps.sendInvite(user));
+```
+
+An invite that is sent and then not noted on the user is still sent: log the failure to note it, and do not fail the step.
+
+A provider can send the invite and then time out before it answers. `sendInvite` fails, the saga undoes the contract and the user, and the recipient holds an invite to records that are gone. An error from an outside call can arrive after the call took effect.
+
+For that case, write the invite as a pending row in the same transaction as the record it needs (an outbox), and end the saga there. A separate sender delivers pending rows, passes the row id to the provider as an idempotency key so a retry sends once, and marks each row sent. A failed send stays pending for the next attempt, and the saga keeps its records.
+
+```typescript
+await step('saveContract', () => deps.saveContractWithInvite(contract, user), {
+  // One transaction: the contract and a pending invite row, or neither
+  compensate: (made) => deps.removeContractAndInvite(made.id),
+});
+// The saga ends here. A sender delivers pending invites outside it.
+```
+
+If the provider takes no idempotency key, ask it whether the invite went out before you retry.
+
 ## step.try for throwing code
 
 Use `step.try` to catch exceptions from external libraries:
@@ -629,6 +706,7 @@ async function autoEscalate(): Promise<void> {
 3. **Plan for compensation failures** - Have alerting and manual recovery procedures
 4. **Keep compensations simple** - Complex compensation logic is a code smell
 5. **Test the failure paths** - Saga value comes from handling failures correctly
+   - Fail each step in turn, and look at every record the saga touched: see [Designing steps you can undo](#designing-steps-you-can-undo)
 6. **Use timeouts on compensations** - Don't let them hang forever
 7. **Log everything** - Audit trail is critical for debugging and compliance
 8. **Have runbooks** - Document manual recovery procedures for common scenarios

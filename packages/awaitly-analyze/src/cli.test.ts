@@ -512,7 +512,7 @@ describe("CLI", () => {
       ]);
 
       expect(exitCode).toBe(0);
-      expect(stdout).toContain('undo: abortUpload');
+      expect(stdout).toContain('undo createUpload: abortUpload');
       expect(stdout).toContain("SagaCompensationError");
       expect(stdout).toMatch(/error · rollback/);
     });

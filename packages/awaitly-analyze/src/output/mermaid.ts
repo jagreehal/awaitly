@@ -798,9 +798,9 @@ function renderSagaStepNode(
       (step) => step.compensationNodeId,
     ).length + 1;
     compensationNodeId = `compensation_${compensationIndex}`;
-    const compensationLabel = node.compensationCallee
-      ? `undo: ${extractFunctionName(node.compensationCallee)}`
-      : `undo: ${node.name ?? "step"}`;
+    // The step it undoes, then what it calls: undos often share a helper, removed(Model, id), and would read alike
+    const undoes = node.compensationCallee ? extractFunctionName(node.compensationCallee) : undefined;
+    const compensationLabel = node.name ? `undo ${node.name}${undoes ? `: ${undoes}` : ""}` : `undo: ${undoes ?? "step"}`;
     lines.push(`  ${compensationNodeId}["${escapeLabel(compensationLabel)}"]`);
     context.styleClasses.set(compensationNodeId, "compensationStyle");
   }

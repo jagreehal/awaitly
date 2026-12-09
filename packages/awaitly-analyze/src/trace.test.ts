@@ -375,8 +375,8 @@ describe("saga compensation rendering", () => {
     const [ir] = analyzeWorkflowSource(source);
     const mermaid = renderStaticMermaid(ir, { showSagaCompensations: true });
 
-    expect(mermaid).toContain('compensation_1["undo: refund"]');
-    expect(mermaid).toContain('compensation_2["undo: release"]');
+    expect(mermaid).toContain('compensation_1["undo charge: refund"]');
+    expect(mermaid).toContain('compensation_2["undo reserve: release"]');
     expect(mermaid).toMatch(/saga_step_\d+ -\.->\|error · rollback\| compensation_2/);
     expect(mermaid).toContain("compensation_2 -.->|then| compensation_1");
     expect(mermaid).toContain('saga_compensation_failure["SagaCompensationError"]');
@@ -387,7 +387,7 @@ describe("saga compensation rendering", () => {
     const [ir] = analyzeWorkflowSource(copyInPartsSource);
     const mermaid = renderStaticMermaid(ir);
 
-    expect(mermaid).toContain('compensation_1["undo: abortUpload"]');
+    expect(mermaid).toContain('compensation_1["undo createUpload: abortUpload"]');
     expect(mermaid).toMatch(/saga_step_\d+ -\.->\|error · rollback\| compensation_1/);
     expect(mermaid).toContain('saga_compensation_failure["SagaCompensationError"]');
   });
