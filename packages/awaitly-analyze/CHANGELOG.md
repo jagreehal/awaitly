@@ -1,5 +1,11 @@
 # awaitly-analyze
 
+## 0.39.2
+
+### Patch Changes
+
+- f9265a6: `npx awaitly-analyze` and the `node_modules/.bin/awaitly-analyze` link start the CLI. The CLI resolves the link to its own file before it decides to run.
+
 ## 0.39.1
 
 ### Patch Changes
