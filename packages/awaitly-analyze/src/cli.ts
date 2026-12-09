@@ -11,7 +11,7 @@
  */
 
 import { resolve, dirname, basename, extname, join } from "path";
-import { writeFileSync, readFileSync } from "fs";
+import { writeFileSync, readFileSync, realpathSync } from "fs";
 import { analyze } from "./analyze";
 import { renderStaticMermaid, renderStaticMermaidWithTrace } from "./output/mermaid";
 import { runsFor, tracesFromJSON, type SpanRunTrace } from "./trace";
@@ -1066,12 +1066,24 @@ function unwrapPromiseType(type: string): string {
   return match?.[1] ?? type;
 }
 
+/** The started script, through any links: npm starts the CLI from node_modules/.bin/awaitly-analyze, a link. */
+function startedScript(): string | undefined {
+  const started = process.argv[1];
+  if (!started) return undefined;
+  try {
+    return realpathSync(started);
+  } catch {
+    return started;
+  }
+}
+
 // Only run main when this file is executed directly (not imported as a module)
+const started = startedScript();
 const isMain =
-  process.argv[1] &&
-  (process.argv[1] === __filename ||
-    process.argv[1].endsWith("/cli.js") ||
-    process.argv[1].endsWith("/cli.ts"));
+  started &&
+  (started === __filename ||
+    started.endsWith("/cli.js") ||
+    started.endsWith("/cli.ts"));
 
 if (isMain) {
   main();
