@@ -89,8 +89,8 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save (compensable)")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
-    expect(edges(diagram)).not.toContain(`${idOf(diagram, "undo: restore")} -.->|then| ${idOf(diagram, "undo: remove")}`);
+    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save (compensable)")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
+    expect(edges(diagram)).not.toContain(`${idOf(diagram, "undo save: restore")} -.->|then| ${idOf(diagram, "undo create: remove")}`);
   });
 
   it("keeps switch branches connected when optional exit metadata is absent", () => {
@@ -129,7 +129,7 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
+    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
   });
 
   it("can roll back a case prefix when a conditional break skips its remaining steps", () => {
@@ -148,7 +148,7 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    expect(edges(diagram)).toContain(`${idOf(diagram, "finish")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
+    expect(edges(diagram)).toContain(`${idOf(diagram, "finish")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
   });
 
   it("can roll back the first case when a conditional break skips the next", () => {
@@ -166,7 +166,7 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    expect(edges(diagram)).toContain(`${idOf(diagram, "finish")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
+    expect(edges(diagram)).toContain(`${idOf(diagram, "finish")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
   });
 
   const fallthroughFrom = (caseBody: string) => {
@@ -183,7 +183,7 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    return edges(diagram).includes(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
+    return edges(diagram).includes(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
   };
 
   const sagaDiagram = (body: string) => {
@@ -209,8 +209,8 @@ describe("compensations on exclusive branches", () => {
           break;
       }
     `);
-    expect(rollsBack(diagram, "finish", "undo: remove")).toBe(false);
-    expect(rollsBack(diagram, "finish", "undo: restore")).toBe(false);
+    expect(rollsBack(diagram, "finish", "undo create: remove")).toBe(false);
+    expect(rollsBack(diagram, "finish", "undo save: restore")).toBe(false);
   });
 
   it("does not carry a breaking branch's step into the case it would otherwise fall into", () => {
@@ -223,7 +223,7 @@ describe("compensations on exclusive branches", () => {
           break;
       }
     `);
-    expect(rollsBack(diagram, "save", "undo: remove")).toBe(false);
+    expect(rollsBack(diagram, "save", "undo create: remove")).toBe(false);
   });
 
   it("does not undo a step of a branch that returned for a failure after the if", () => {
@@ -231,7 +231,7 @@ describe("compensations on exclusive branches", () => {
       if (a) { await step('create', () => deps.create(), { compensate: (made) => remove(made) }); return; }
       await step('save', () => deps.save());
     `);
-    expect(rollsBack(diagram, "save", "undo: remove")).toBe(false);
+    expect(rollsBack(diagram, "save", "undo create: remove")).toBe(false);
     expect(edges(diagram)).toContain(`${idOf(diagram, "save")} -.->|error| saga_original_failure`);
   });
 
@@ -245,8 +245,8 @@ describe("compensations on exclusive branches", () => {
       }
       await step('finish', () => deps.finish());
     `);
-    expect(rollsBack(diagram, "finish", "undo: remove")).toBe(true);
-    expect(rollsBack(diagram, "save", "undo: remove")).toBe(false);
+    expect(rollsBack(diagram, "finish", "undo create: remove")).toBe(true);
+    expect(rollsBack(diagram, "save", "undo create: remove")).toBe(false);
   });
 
   it("draws the skip path of an if whose only steps are in its else", () => {
@@ -308,7 +308,7 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
+    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
   });
 
   it("does not fall through when both arms of an if break", () => {
@@ -325,7 +325,7 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
+    expect(edges(diagram)).not.toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
   });
 
   it("stops fallthrough at a case containing only break", () => {
@@ -361,7 +361,7 @@ describe("compensations on exclusive branches", () => {
       });
     `);
     const diagram = renderStaticMermaid(workflow);
-    expect(edges(diagram)).toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo: remove")}`);
+    expect(edges(diagram)).toContain(`${idOf(diagram, "save")} -.->|error · rollback| ${idOf(diagram, "undo create: remove")}`);
   });
 
   it("renders sequential switches with conditional breaks quickly", () => {
@@ -468,7 +468,7 @@ describe("compensations on exclusive branches", () => {
     `);
     const diagram = renderStaticMermaid(workflow);
     const saveContract = idOf(diagram, "saveContract");
-    const undoPayee = idOf(diagram, "undo: removePayee");
+    const undoPayee = idOf(diagram, "undo savePayee: removePayee");
 
     expect(edges(diagram)).toContain(`${saveContract} -.->|error · rollback| ${undoPayee}`);
   });
@@ -477,8 +477,8 @@ describe("compensations on exclusive branches", () => {
     const [workflow] = analyzeWorkflowSource(branched);
     const diagram = renderStaticMermaid(workflow);
     const createUser = idOf(diagram, "createUser (compensable)");
-    const undoAddPayee = idOf(diagram, "undo: restoreUser");
-    const undoPayee = idOf(diagram, "undo: removePayee");
+    const undoAddPayee = idOf(diagram, "undo addPayeeToUser: restoreUser");
+    const undoPayee = idOf(diagram, "undo savePayee: removePayee");
 
     expect(edges(diagram)).not.toContain(`${createUser} -.->|error · rollback| ${undoAddPayee}`);
     expect(edges(diagram)).toContain(`${createUser} -.->|error · rollback| ${undoPayee}`);
@@ -487,10 +487,10 @@ describe("compensations on exclusive branches", () => {
   it("the undo of one branch does not chain into the undo of the other", () => {
     const [workflow] = analyzeWorkflowSource(branched);
     const diagram = renderStaticMermaid(workflow);
-    const undoCreateUser = idOf(diagram, "undo: removeUser");
-    const undoAddPayee = idOf(diagram, "undo: restoreUser");
-    const undoContract = idOf(diagram, "undo: removeContract");
-    const undoPayee = idOf(diagram, "undo: removePayee");
+    const undoCreateUser = idOf(diagram, "undo createUser: removeUser");
+    const undoAddPayee = idOf(diagram, "undo addPayeeToUser: restoreUser");
+    const undoContract = idOf(diagram, "undo saveContract: removeContract");
+    const undoPayee = idOf(diagram, "undo savePayee: removePayee");
 
     expect(edges(diagram)).not.toContain(`${undoCreateUser} -.->|then| ${undoAddPayee}`);
     // A failure after both branches undoes whichever ran: either may follow the contract's undo
@@ -516,7 +516,7 @@ describe("compensations on exclusive branches", () => {
     const [workflow] = analyzeWorkflowSource(optional);
     const diagram = renderStaticMermaid(workflow);
     const saveContract = idOf(diagram, "saveContract");
-    const undoPayee = idOf(diagram, "undo: removePayee");
+    const undoPayee = idOf(diagram, "undo savePayee: removePayee");
 
     expect(edges(diagram)).toEqual(expect.arrayContaining([
       `${saveContract} -.->|error · rollback| ${undoPayee}`,
@@ -542,5 +542,25 @@ describe("compensations on exclusive branches", () => {
     const saveContract = idOf(diagram, "saveContract");
 
     expect(edges(diagram)).not.toContain(`${saveContract} -.->|error| saga_original_failure`);
+  });
+});
+
+/** An undo is named for the step it undoes, then the function it calls: undos that share a helper, `removed(Model, id)`, are told apart. */
+describe("undo labels", () => {
+  beforeEach(() => resetIdCounter());
+
+  it("names each undo for its step, and the function it calls", () => {
+    const [workflow] = analyzeWorkflowSource(`
+      import { createSagaWorkflow } from 'awaitly/durable';
+      const saga = createSagaWorkflow('shared', { savePayee, saveContract });
+      export const run = () => saga.run(async ({ step, deps }) => {
+        const payee = await step('savePayee', () => deps.savePayee(), { compensate: (made) => removed(Payee, made._id) });
+        await step('saveContract', () => deps.saveContract(payee), { compensate: (made) => removed(Contract, made._id) });
+      });
+    `);
+    const diagram = renderStaticMermaid(workflow);
+
+    expect(diagram).toContain('["undo savePayee: removed"]');
+    expect(diagram).toContain('["undo saveContract: removed"]');
   });
 });
