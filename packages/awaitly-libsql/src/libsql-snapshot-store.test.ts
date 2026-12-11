@@ -1,7 +1,22 @@
+import { createClient } from "@libsql/client";
 import { describe, it, expect } from "vitest";
 import { libsql } from "./index";
 
 describe("libsql() SnapshotStore", () => {
+  it("accepts an @libsql/client client and leaves it open", async () => {
+    const client = createClient({ url: "file::memory:" });
+    const store = libsql({ url: "file::memory:", client, lock: {} });
+
+    expect(await store.load("missing")).toBeNull();
+    const lease = await store.tryAcquire?.("wf-1");
+    expect(lease?.ownerToken).toBeTruthy();
+    expect(await store.tryAcquire?.("wf-1")).toBeNull();
+
+    await store.close();
+    expect(client.closed).toBe(false);
+    client.close();
+  });
+
   describe("table name validation (SQL injection prevention)", () => {
     it("should throw when table name contains SQL injection payload", () => {
       expect(() =>

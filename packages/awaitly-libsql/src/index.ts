@@ -6,7 +6,7 @@
  * Supports both WorkflowSnapshot and ResumeState (serialized via serializeResumeState).
  */
 
-import { createClient, type Client } from "@libsql/client";
+import { createClient } from "@libsql/client";
 import type { WorkflowSnapshot, SnapshotStore } from "awaitly/durable";
 import type { WorkflowLock } from "awaitly/durable";
 import {
@@ -19,11 +19,11 @@ import {
   serializeResumeState,
   deserializeResumeState,
 } from "awaitly/durable";
-import { createLibSqlLock, type LibSqlLockOptions } from "./libsql-lock";
+import { createLibSqlLock, type LibSqlClient, type LibSqlLockOptions } from "./libsql-lock";
 
 export type { SnapshotStore, WorkflowSnapshot } from "awaitly/durable";
 export type { WorkflowLock } from "awaitly/durable";
-export type { LibSqlLockOptions } from "./libsql-lock";
+export type { LibSqlClient, LibSqlLockOptions } from "./libsql-lock";
 export type { StoreSaveInput, StoreLoadResult } from "awaitly/durable";
 
 // =============================================================================
@@ -42,8 +42,8 @@ export interface LibSqlOptions {
   table?: string;
   /** Key prefix for IDs. @default '' */
   prefix?: string;
-  /** Bring your own client. */
-  client?: Client;
+  /** Bring your own `@libsql/client` client. */
+  client?: LibSqlClient;
   /** Cross-process lock options. When set, the store implements WorkflowLock. */
   lock?: LibSqlLockOptions;
 }
@@ -107,7 +107,7 @@ export function libsql(urlOrOptions: string | LibSqlOptions): LibSqlStore {
   }
 
   const ownClient = !opts.client;
-  const client = opts.client ?? createClient({
+  const client: LibSqlClient = opts.client ?? createClient({
     url: opts.url,
     authToken: opts.authToken,
   });

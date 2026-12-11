@@ -4,7 +4,7 @@
  * diagnostics add the cause and the change to make, and leave the native
  * error as it is.
  */
-import type { DurableInstrumentationPlugin } from "@aws/durable-execution-sdk-js";
+import type { DurableInstrumentationPluginFactory } from "@aws/durable-execution-sdk-js";
 
 export type ReplayViolationKind = "name-mismatch" | "type-mismatch" | "subtype-mismatch" | "context-scope";
 
@@ -84,26 +84,28 @@ export type ReplayDiagnosticsOptions = {
 };
 
 /**
- * A durable instrumentation plugin that explains replay violations when they
+ * A durable instrumentation plugin factory that explains replay violations when they
  * fail an execution. It works alongside AWS's OpenTelemetry plugin in the same
  * `plugins` list:
  *
  * ```typescript
  * export const handler = withDurableExecution(myHandler, {
- *   plugins: [new ExecutionOtelPlugin(), replayDiagnostics()],
+ *   plugins: [createOtelPluginFactory(), replayDiagnostics()],
  * });
  * ```
  */
-export function replayDiagnostics(options: ReplayDiagnosticsOptions = {}): DurableInstrumentationPlugin {
+export function replayDiagnostics(options: ReplayDiagnosticsOptions = {}): DurableInstrumentationPluginFactory {
   const log =
     options.log ??
     ((diagnostic) => {
       console.error(JSON.stringify({ level: "ERROR", source: "awaitly-durable-lambda", ...diagnostic }));
     });
   return {
-    async onInvocationEnd(info) {
-      const diagnostic = explainReplayViolation(info.executionError);
-      if (diagnostic) log({ ...diagnostic, executionArn: info.executionArn });
-    },
+    createPlugin: () => ({
+      async onInvocationEnd(info) {
+        const diagnostic = explainReplayViolation(info.executionError);
+        if (diagnostic) log({ ...diagnostic, executionArn: info.executionArn });
+      },
+    }),
   };
 }

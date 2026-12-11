@@ -11,7 +11,7 @@ import { stringify } from 'yaml';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'awaitly-packages-'));
-const packages = readdirSync(join(root, 'packages'), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((directory) => {
+const packages = readdirSync(join(root, 'packages'), { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('.')).map((directory) => {
   const cwd = join(root, 'packages', directory.name);
   return { cwd, manifest: JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')) };
 }).filter(({ manifest }) => !manifest.private);
@@ -88,6 +88,8 @@ try {
       }, include: ['*.mts', '*.cts'],
     }));
     run(process.execPath, [compiler, '-p', 'tsconfig.json'], consumer);
+    // Node16 checks that each `require` entry points at `.d.cts` types; NodeNext accepts either.
+    run(process.execPath, [compiler, '-p', 'tsconfig.json', '--module', 'Node16', '--moduleResolution', 'Node16'], consumer);
     const check = `if (Object.keys(entry).length === 0) throw new Error('Empty public entry: ' + name);`;
     writeFileSync(join(consumer, 'runtime.mjs'),
       `try { for (const name of ${JSON.stringify(entries)}) { const entry = await import(name); ${check} } } catch (error) { console.error(error.stack); process.exitCode = 1; }`);

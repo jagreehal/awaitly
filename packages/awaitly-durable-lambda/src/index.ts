@@ -19,7 +19,7 @@
  *   runs the step again, so steps must be idempotent.
  * - Results are stored as JSON by default: `Date` values come back as strings,
  *   `Error` causes lose their message and stack, and `BigInt` or circular
- *   values fail. Keep Results JSON-safe, or pass a custom `serdes`.
+ *   values fail. Keep Results JSON-safe, or pass {@link richSerdes}.
  */
 import {
   withDurableExecution as nativeWithDurableExecution,
@@ -33,6 +33,9 @@ import {
 
 export * from "@aws/durable-execution-sdk-js";
 export { validateEvent, type InvalidEventError } from "./validate-event";
+export { richSerdes } from "./rich-serdes";
+export { traceResults } from "./trace-results";
+export { failureLog, type FailureLogEntry, type FailureLogOptions } from "./failure-log";
 export {
   explainReplayViolation,
   replayDiagnostics,

@@ -4,13 +4,14 @@
  * deterministic.
  */
 import { err, ok, type AsyncResult } from "awaitly";
-import { withDurableExecution, type RetryDecision } from "../src/index";
+import { failureLog, richSerdes, withDurableExecution, type RetryDecision } from "../src/index";
 
 type User = { id: string; name: string };
 
 export type E2eEvent =
   | { scenario: "checkout"; userId: string }
   | { scenario: "approval"; userId: string }
+  | { scenario: "richValues" }
   | { scenario: "alwaysThrows" };
 
 const getUser = async (id: string): AsyncResult<User, { type: "NOT_FOUND" }> =>
@@ -37,6 +38,13 @@ export const handler = withDurableExecution(async (event: E2eEvent, context) => 
       await context.waitForCallback("approve", async () => {}, { timeout: { minutes: 10 } });
       return context.step("charge", () => charge(user.value));
     }
+    case "richValues": {
+      const order = await context.step("load", async () => ok({ placedAt: new Date(0), total: 10n }), {
+        serdes: richSerdes,
+      });
+      await context.wait("pause", { seconds: 1 });
+      return order.ok && `${order.value.placedAt.toISOString()} ${order.value.total + 1n}`;
+    }
     case "alwaysThrows":
       return context.step(
         "callApi",
@@ -46,4 +54,4 @@ export const handler = withDurableExecution(async (event: E2eEvent, context) => 
         { retryStrategy: twoAttempts }
       );
   }
-});
+}, { plugins: [failureLog()] });

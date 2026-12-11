@@ -21,6 +21,7 @@ export default defineConfig([
     // Node build: same API over a minimal WorkflowEntrypoint, for tests and tooling.
     entry: { node: entry },
     format: ["esm", "cjs"],
+    dts: true,
     splitting: false,
     sourcemap: true,
     minify: true,
