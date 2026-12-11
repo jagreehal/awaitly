@@ -1438,7 +1438,9 @@ const result = await durable.run(deps, fn, {
 - **MUST** handle a failed step Result with an early return: `if (!result.ok) return result;`. The handler's result type then unions every failure.
 - **MUST** compute time, random values, and IDs inside `context.step(...)`. Lambda replays the handler body after every wait, callback, and retry.
 - **MUST NOT** call durable operations inside a step function, or use a parent context inside `runInChildContext`, `map`, or `parallel` callbacks.
-- Keep step Results JSON-safe: Lambda stores them as JSON, so a `Date` returns as a string.
+- Keep step Results JSON-safe: Lambda stores them as JSON, so a `Date` returns as a string. To keep `Date`, `Map`, `BigInt`, `Buffer` or `Error` values, pass `{ serdes: richSerdes }` to that step. Set it per operation, since `context.configureSerdes` also changes `context.invoke` payloads.
+- Log failures with `withDurableExecution(handler, { plugins: [failureLog()] })`. It writes `ERROR` for a failed execution and `WARN` for a returned `err(...)`, and explains replay violations, so leave out `replayDiagnostics()`.
+- Trace with `plugins: [traceResults(createOtelPluginFactory(config))]` from `@aws/durable-execution-sdk-js-otel` 2.1. A step that returns `err(...)` gets `awaitly.outcome: "error"` and `error.type` on its span.
 - Validate events with `withDurableExecution(validateEvent(schema, handler))`; invalid input returns `err({ type: "INVALID_EVENT", issues })`.
 - Type invokes with `durableFunction<typeof handler>(qualifiedArn)` and `context.invoke(name, target, input)`.
 - Test with `awaitly-durable-lambda/testing`: `new LocalDurableTestRunner({ handlerFunction })` infers payload and result types.

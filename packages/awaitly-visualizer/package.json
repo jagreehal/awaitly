@@ -13,38 +13,68 @@
         "types": "./dist/index.browser.d.ts",
         "import": "./dist/index.browser.js"
       },
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
     "./kroki-fetch": {
-      "types": "./dist/kroki/fetch.d.ts",
-      "import": "./dist/kroki/fetch.js",
-      "require": "./dist/kroki/fetch.cjs"
+      "import": {
+        "types": "./dist/kroki/fetch.d.ts",
+        "default": "./dist/kroki/fetch.js"
+      },
+      "require": {
+        "types": "./dist/kroki/fetch.d.cts",
+        "default": "./dist/kroki/fetch.cjs"
+      }
     },
     "./notifiers/slack": {
-      "types": "./dist/notifiers/slack.d.ts",
-      "import": "./dist/notifiers/slack.js",
-      "require": "./dist/notifiers/slack.cjs"
+      "import": {
+        "types": "./dist/notifiers/slack.d.ts",
+        "default": "./dist/notifiers/slack.js"
+      },
+      "require": {
+        "types": "./dist/notifiers/slack.d.cts",
+        "default": "./dist/notifiers/slack.cjs"
+      }
     },
     "./notifiers/discord": {
-      "types": "./dist/notifiers/discord.d.ts",
-      "import": "./dist/notifiers/discord.js",
-      "require": "./dist/notifiers/discord.cjs"
+      "import": {
+        "types": "./dist/notifiers/discord.d.ts",
+        "default": "./dist/notifiers/discord.js"
+      },
+      "require": {
+        "types": "./dist/notifiers/discord.d.cts",
+        "default": "./dist/notifiers/discord.cjs"
+      }
     },
     "./notifiers/webhook": {
-      "types": "./dist/notifiers/webhook.d.ts",
-      "import": "./dist/notifiers/webhook.js",
-      "require": "./dist/notifiers/webhook.cjs"
+      "import": {
+        "types": "./dist/notifiers/webhook.d.ts",
+        "default": "./dist/notifiers/webhook.js"
+      },
+      "require": {
+        "types": "./dist/notifiers/webhook.d.cts",
+        "default": "./dist/notifiers/webhook.cjs"
+      }
     },
     "./devtools": {
       "browser": {
         "types": "./dist/devtools.d.ts",
         "import": "./dist/devtools.js"
       },
-      "types": "./dist/devtools.d.ts",
-      "import": "./dist/devtools.js",
-      "require": "./dist/devtools.cjs"
+      "import": {
+        "types": "./dist/devtools.d.ts",
+        "default": "./dist/devtools.js"
+      },
+      "require": {
+        "types": "./dist/devtools.d.cts",
+        "default": "./dist/devtools.cjs"
+      }
     }
   },
   "files": [

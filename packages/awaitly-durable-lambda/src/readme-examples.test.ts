@@ -13,7 +13,9 @@ import { z } from "zod";
 import { err, ok, type AsyncResult } from "awaitly";
 import {
   durableFunction,
+  failureLog,
   replayDiagnostics,
+  richSerdes,
   validateEvent,
   withDurableExecution,
   type HandlerResult,
@@ -62,7 +64,30 @@ describe("README: Quick start", () => {
   });
 });
 
+describe("README: Failure logs", () => {
+  it("logs an execution that returned an err", async () => {
+    mirrors("{ plugins: [failureLog()] }");
+    const logged: string[] = [];
+    const handler = withDurableExecution(async () => err({ type: "DECLINED" }), {
+      plugins: [failureLog({ log: ({ level, message, errorType }) => logged.push(level, message, errorType) })],
+    });
+    await new LocalDurableTestRunner({ handlerFunction: handler }).run();
+
+    mirrors("| returned `err(...)` | `WARN` | `Durable execution returned an error` |");
+    expect(logged).toEqual(["WARN", "Durable execution returned an error", "DECLINED"]);
+  });
+});
+
 describe("README: How failures behave", () => {
+  it("keeps a Date a Date with richSerdes", async () => {
+    mirrors('context.step("stamp", async () => ok({ at: new Date() }), { serdes: richSerdes })');
+    const handler = withDurableExecution(async (_event: void, context) => {
+      const result = await context.step("stamp", async () => ok({ at: new Date(0) }), { serdes: richSerdes });
+      return result.ok && result.value.at.getTime();
+    });
+    expect((await new LocalDurableTestRunner({ handlerFunction: handler }).run()).getResult()).toBe(0);
+  });
+
   it("records an expected failure once: an err is a value, not retried", async () => {
     mirrors('| `return err({ type: "DECLINED" })` | Checkpoints the Result, with **no retry** |');
     calls.charge = 0;

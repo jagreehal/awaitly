@@ -6,6 +6,7 @@
  *
  * Creates exactly three things, all named `awaitly-durable-lambda-e2e`: an IAM
  * role, a durable function, and its `live` alias. `destroy` removes all three.
+ * Lambda adds a `/aws/lambda/awaitly-durable-lambda-e2e` log group; delete it yourself.
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -104,6 +104,30 @@ it('declines without retrying', async () => {
 
 The runners infer the payload and result types from the handler, and `LocalDurableTestRunner<MyResult>` still works. `CloudDurableTestRunner` runs the same assertions against a deployed function.
 
+## Failure logs
+
+Lambda logs nothing when a durable execution fails, and counts the invocation as a success. An execution that returns `err(...)` is recorded as `SUCCEEDED`. `failureLog()` writes one JSON line for each:
+
+```typescript
+import { failureLog, withDurableExecution } from 'awaitly-durable-lambda';
+
+export const handler = withDurableExecution(checkoutHandler, { plugins: [failureLog()] });
+```
+
+Failed executions log at `ERROR` with the error's stack, and returned errors at `WARN` with their `type` and `message`. For an alarm, add a CloudWatch metric filter with the pattern `"Durable execution failed"`, quotes included.
+
+## Keep step value types
+
+The SDK stores step results as JSON, so a `Date` comes back as a string while TypeScript still says `Date`. Pass `richSerdes` to keep it:
+
+```typescript
+import { richSerdes } from 'awaitly-durable-lambda';
+
+const result = await context.step('stamp', async () => ok({ at: new Date() }), { serdes: richSerdes });
+```
+
+It also restores `Map`, `Set`, `BigInt`, `URL`, `Buffer` and `Error`. Set it on each operation that needs it: `context.configureSerdes` would also apply it to `context.invoke` payloads, which the invoked function reads as JSON.
+
 ## Replay diagnostics
 
 ```typescript
@@ -120,18 +144,26 @@ Pass AWS's OpenTelemetry plugin (`@aws/durable-execution-sdk-js-otel`) and other
 
 ```typescript
 import { init } from 'autotel';
-import { ExecutionOtelPlugin } from '@aws/durable-execution-sdk-js-otel';
+import { createOtelPluginFactory } from '@aws/durable-execution-sdk-js-otel';
 import { autotelContextExtractor, durableFlush, withInvokeTraceContext } from 'autotel-aws/durable';
-import { replayDiagnostics, withDurableExecution } from 'awaitly-durable-lambda';
+import { replayDiagnostics, traceResults, withDurableExecution } from 'awaitly-durable-lambda';
 
 init({ service: 'orders' });
 
 export const order = withDurableExecution(orderHandler, {
-  plugins: [new ExecutionOtelPlugin({ contextExtractor: autotelContextExtractor }), durableFlush(), replayDiagnostics()],
+  plugins: [
+    traceResults(createOtelPluginFactory({ contextExtractor: autotelContextExtractor })),
+    durableFlush(),
+    replayDiagnostics(),
+  ],
 });
 ```
 
-You get one trace per durable execution, with a span for each invocation, step, and attempt. A typed invoke accepts a traced payload, `context.invoke('pay', payments, withInvokeTraceContext({ orderId }))`, and the invoked execution joins the caller's trace. `validateEvent` leaves the `_traceContext` field out of validation, so strict schemas accept traced payloads.
+You get one trace per durable execution, with a span for each invocation, step, and attempt.
+
+When a step returns `err(...)`, `traceResults` adds `awaitly.outcome: "error"` and the error's type as `error.type` to the attempt's span, the attributes awaitly's own spans use. Search and alert on those attributes: AWS's plugin sets the span status to OK for an attempt that returns. The error's other fields stay out of the trace. Use `failureLog()` for an `err` returned outside a step, such as `validateEvent`'s.
+
+A typed invoke accepts a traced payload, `context.invoke('pay', payments, withInvokeTraceContext({ orderId }))`, and the invoked execution joins the caller's trace. `validateEvent` leaves the `_traceContext` field out of validation, so strict schemas accept traced payloads.
 
 ## Lint and diagrams
 

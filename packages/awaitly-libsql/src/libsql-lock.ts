@@ -3,8 +3,19 @@
  * Uses a lease (TTL) + owner token; release verifies the token.
  */
 
-import type { Client } from "@libsql/client";
 import { randomUUID } from "node:crypto";
+
+/**
+ * The part of `@libsql/client`'s `Client` used here; any `Client` fits.
+ * Declared here so CommonJS projects on `module: node16` can compile it.
+ */
+export interface LibSqlClient {
+  execute(
+    statement: string | { sql: string; args: Array<string | number> }
+  ): Promise<{ rows: Array<Record<string, unknown>>; rowsAffected: number }>;
+  /** Only called on a client awaitly created, never on one you pass in. */
+  close(): void;
+}
 
 export interface LibSqlLockOptions {
   /**
@@ -19,7 +30,7 @@ export interface LibSqlLockOptions {
  * Caller must pass the same client used for state (so one connection).
  */
 export function createLibSqlLock(
-  client: Client,
+  client: LibSqlClient,
   options: LibSqlLockOptions = {}
 ): {
   tryAcquire(

@@ -49,6 +49,13 @@ describe("awaitly-durable-lambda on AWS", () => {
     expect(attempts(execution, "getUser")).toBe(1);
   });
 
+  it("keeps a Date and a BigInt through a replay with richSerdes", async () => {
+    const execution = await run({ scenario: "richValues" });
+
+    expect(execution.getResult()).toBe("1970-01-01T00:00:00.000Z 11");
+    expect(execution.getInvocations().length).toBeGreaterThanOrEqual(2);
+  });
+
   it("records an expected failure once instead of retrying it", async () => {
     const execution = await run({ scenario: "checkout", userId: "broke" });
 
