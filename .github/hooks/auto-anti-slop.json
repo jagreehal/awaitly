@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "agentStop": [
+      {
+        "bash": "node \"$(git rev-parse --show-toplevel)\"/node_modules/auto-anti-slop/hooks/lint.mjs copilot",
+        "timeoutSec": 120,
+        "type": "command"
+      }
+    ]
+  }
+}

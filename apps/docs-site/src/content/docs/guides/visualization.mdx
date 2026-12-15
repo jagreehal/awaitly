@@ -21,7 +21,7 @@ flowchart LR
   RD -->|"ascii, mermaid, json, ..."| O[Output]
 ```
 
-- **Events**: the workflow runtime emits typed events through `onEvent`. Key types: `step_start`, `step_success`, `step_error`, `step_retry`, `scope_start`/`scope_end` (parallel/race), `step_skipped`, and `decision_*`.
+- **Events**: the workflow runtime emits typed events through `onEvent`. Key types: `step_start`, `step_success`, `step_error`, `step_retry`, `scope_start`/`scope_end` (parallel/race), `step_skipped`, `step_compensate` (a saga compensation and its outcome), and `decision_*`. Each `step.all` operation reports as the step `name.key`, and each `step.forEach` `run` item as a step under the loop id.
 - **IR**: the builder processes events into a tree of typed nodes (`StepNode`, `ParallelNode`, `RaceNode`, `DecisionNode`) under a root `WorkflowNode`. This is the `WorkflowIR`.
 - **Renderers**: each renderer walks the same IR tree. ASCII draws box-art, Mermaid generates `flowchart TD`, JSON serializes the IR directly.
 

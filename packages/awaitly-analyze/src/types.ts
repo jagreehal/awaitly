@@ -76,6 +76,18 @@ export interface StaticStepNode extends StaticBaseNode {
   stepId: string;
   /** The function being called (e.g., "fetchUser", "deps.validateCart") */
   callee?: string;
+  /**
+   * A plain promise drawn as a step: an allAsync/anyAsync racer, or an operation of an
+   * unnamed group. It never passes through the step engine, so no step event reports it.
+   */
+  implicit?: true;
+  /**
+   * The step the runtime runs around a body that calls steps of its own: a step.all operation
+   * or a step.forEach item. It follows those steps, and its event comes after theirs.
+   */
+  wrapper?: true;
+  /** On a wrapper: every step id inside its body, nested ones included */
+  wraps?: Array<string>;
   /** Short description for labels/tooltips (from options.description; static analysis) */
   description?: string;
   /** Full markdown documentation (static analysis) */

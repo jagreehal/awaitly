@@ -153,6 +153,12 @@ export interface FixtureLoadResult {
 
 const FIXTURES_DIR = join(__dirname, "__fixtures__", "typed");
 
+/** Absolute path of a file in `src/__fixtures__`. */
+export const fixturePath = (name: string): string => join(__dirname, "__fixtures__", name);
+
+/** A fixture's source, by path segments under `__fixtures__`. */
+export const readFixture = (...parts: Array<string>): string => readFileSync(join(__dirname, "__fixtures__", ...parts), "utf8");
+
 export function loadFixture(
   fixtureName: string,
   options: { resetIdCounter?: boolean } = {}

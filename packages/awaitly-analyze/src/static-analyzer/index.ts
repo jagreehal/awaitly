@@ -39,6 +39,7 @@ import {
   type StaticSwitchCase,
   type AnalysisWarning,
   type AnalysisStats,
+  getStaticChildren,
 } from "../types";
 
 import { generateId, getLocation, type AnalyzerOptions } from "./shared";
@@ -2397,6 +2398,8 @@ function analyzeParallelCall(
                 if (implicitStep) {
                   implicitStep.name = name;
                   implicitStep.depSource = extractFunctionName(implicitStep.callee ?? "");
+                  nameGroupOperation(implicitStep, parallelNode.name, name);
+
                   if (errorsProp && Node.isPropertyAssignment(errorsProp)) {
                     const errorsInit = errorsProp.getInitializer();
                     if (errorsInit) {
@@ -2413,18 +2416,24 @@ function analyzeParallelCall(
           if (implicitStep) {
             implicitStep.name = name;
             implicitStep.depSource = extractFunctionName(implicitStep.callee ?? "");
+            nameGroupOperation(implicitStep, parallelNode.name, name);
             parallelNode.children.push(implicitStep);
           } else {
             const children = analyzeCallbackArgument(init, opts, warnings, stats, sagaContext, context);
-            if (children.length > 0) {
-              const child = children[0];
-              child.name = name;
-              if (child.type === "step") {
-                const s = child as StaticStepNode;
-                if (s.stepId?.startsWith("implicit:"))
-                  s.stepId = scopePrefix + (s.name ?? s.stepId.slice("implicit:".length));
+
+            for (const child of children) {
+              if (child.type === "step" && child.stepId.startsWith("implicit:")) {
+                child.stepId = scopePrefix + (child.name ?? child.stepId.slice("implicit:".length));
               }
-              parallelNode.children.push(child);
+            }
+
+            const body = parallelNode.name === undefined ? children : [...children, wrapperStep(`${parallelNode.name}.${name}`, name, children)];
+
+            if (body.length === 1) {
+              body[0].name = name;
+              parallelNode.children.push(body[0]);
+            } else if (body.length > 1) {
+              parallelNode.children.push({ id: generateId(), type: "sequence", name, children: body });
             }
           }
         }
@@ -2547,10 +2556,11 @@ function analyzeStepForEachCall(
           if (!implicitStep.depSource && implicitStep.callee) {
             implicitStep.depSource = extractFunctionName(implicitStep.callee);
           }
+          nameLoopItem(implicitStep, loopNode.loopId);
           loopNode.body = [implicitStep];
         } else {
           const bodyNodes = analyzeNode(init.getBody(), opts, warnings, stats, sagaContext, context);
-          loopNode.body = bodyNodes;
+          loopNode.body = loopNode.loopId === undefined ? bodyNodes : [...bodyNodes, wrapperStep(loopNode.loopId, loopNode.loopId, bodyNodes)];
         }
       } else if (propName === "item" && Node.isCallExpression(init)) {
         // Complex form: item: step.item((item, i, step) => { ... })
@@ -2697,10 +2707,10 @@ function extractBranchBody(
   opts: Required<AnalyzerOptions>,
   warnings: AnalysisWarning[],
   stats: AnalysisStats,
-  _sagaContext: SagaContext,
-  _context: AnalysisContext
+  sagaContext: SagaContext,
+  context: AnalysisContext
 ): StaticFlowNode[] {
-  const { Node } = loadTsMorph();
+  const { Node, SyntaxKind } = loadTsMorph();
 
   // Check for step.arm() wrapper
   if (Node.isCallExpression(init)) {
@@ -2743,6 +2753,15 @@ function extractBranchBody(
 
   // Regular arrow function or function expression: then: () => deps.chargeCard()
   if (Node.isArrowFunction(init) || Node.isFunctionExpression(init)) {
+    // An arm that calls steps itself runs them; only a plain dep call is drawn as one step.
+    const callsStep = init
+      .getDescendantsOfKind(SyntaxKind.CallExpression)
+      .some((call) => isStepHelperCallee(call.getExpression().getText(), context));
+
+    if (callsStep) {
+      return analyzeNode(init.getBody(), opts, warnings, stats, sagaContext, context);
+    }
+
     return extractBranchFnBody(init, opts, stats);
   }
 
@@ -2885,6 +2904,45 @@ function isStepHelperCallee(callee: string | undefined, context: AnalysisContext
     : context.stepNames.has(callee.slice(0, dot)) && callee.slice(dot + 1) in STEP_METHOD_HANDLERS;
 }
 
+/** The runtime runs each operation of a named step.all as the step `group.key`; an unnamed group's are plain promises. */
+function nameGroupOperation(step: StaticStepNode, group: string | undefined, key: string): void {
+  if (group === undefined) {
+    step.implicit = true;
+
+    return;
+  }
+
+  step.stepId = `${group}.${key}`;
+}
+
+/** The runtime runs each step.forEach `run` item as a step under the loop id. */
+function nameLoopItem(step: StaticStepNode, loopId: string | undefined): void {
+  if (loopId === undefined) {
+    step.implicit = true;
+
+    return;
+  }
+
+  step.stepId = loopId;
+}
+
+function wrapperStep(stepId: string, name: string, body: Array<StaticFlowNode>): StaticStepNode {
+  return { id: generateId(), type: "step", stepId, name, wrapper: true, wraps: stepIdsIn(body) };
+}
+
+/** The id a node reports as a step, matching the machine's authored step ids. */
+function reportedStepId(node: StaticFlowNode): Array<string> {
+  if (node.type === "step") {
+    return [node.stepId];
+  }
+
+  return node.type === "saga-step" && node.name !== undefined ? [node.name] : [];
+}
+
+function stepIdsIn(nodes: Array<StaticFlowNode>): Array<string> {
+  return nodes.flatMap((node) => [...reportedStepId(node), ...stepIdsIn(getStaticChildren(node))]);
+}
+
 /**
  * Try to extract an implicit step from a callback that wraps a direct call expression.
  * e.g., () => deps.fetchPosts(id) -> implicit step for "fetchPosts"
@@ -3005,6 +3063,7 @@ function analyzeAllAsyncCall(
           callee,
           name,
           depSource: name,
+          implicit: true,
         };
         parallelNode.children.push(implicitStep);
       }
@@ -3107,6 +3166,7 @@ function analyzeAnyAsyncCall(
           callee,
           name,
           depSource: name,
+          implicit: true,
         } as StaticStepNode);
       }
     }
