@@ -61,7 +61,24 @@ export interface MachineJSONState {
   invoke?: { id: string; src: string; onDone: MachineJSONTransition; onError: MachineJSONTransition };
   /** A list is tried in order: the first transition whose guard passes is taken. */
   on?: Record<string, MachineJSONTransition | MachineJSONTransition[]>;
-  meta?: Record<string, unknown>;
+  meta?: MachineJSONMeta;
+}
+
+/** What a state carries besides XState's own fields; the named keys are the ones trace tools read. */
+export interface MachineJSONMeta {
+  /** The authored step id, when the state id had to change */
+  stepId?: string;
+  /** The authored decision id, when the state id had to change */
+  decisionId?: string;
+  /** On a compensation state: the step it undoes */
+  compensationFor?: string;
+  /** A plain promise drawn as a step: no runtime event reports it */
+  implicit?: true;
+  /** Runs around the steps before it; when one of them fails, its own failure follows. */
+  wrapper?: true;
+  /** On a wrapper: the step ids inside it, whose failure it reports after */
+  wraps?: Array<string>;
+  [key: string]: unknown;
 }
 
 export interface MachineJSON {
@@ -322,6 +339,19 @@ function compileNode(node: StaticFlowNode, states: Record<string, MachineJSONSta
         },
       });
       if (node.collectedErrors && ctx.keepIn) states[id]!.invoke!.onError = ref(ctx.keepIn);
+
+      const meta = states[id]?.meta;
+
+      // No runtime event reports an implicit step, so a trace can't show whether this state ran.
+      if (node.implicit && meta) {
+        meta.implicit = true;
+      }
+
+      if (node.wrapper && meta) {
+        meta.wrapper = true;
+        meta.wraps = node.wraps ?? [];
+      }
+
       return fragment;
     }
     case "saga-step": {

@@ -642,6 +642,8 @@ const result = await processOrder.run(async ({ step, deps }) => {
 
 All step helpers run through the full step engine: they emit step events, support retry/timeout options where relevant, and in `createWorkflow` use the cache and `onAfterStep` when you pass a `key`. For `step.all` and `step.map`, caching applies only when you pass an explicit `key`; without a key they do not cache by step id (matches core `run()` semantics).
 
+Each `step.all` operation runs as the step `name.key`, with its own events and span. An operation that throws fails the run with `UnexpectedError`, as a throwing `step()` does. Saga compensations emit `step_compensate` events with the step they undo and whether they succeeded.
+
 **`step.try` is the swiss-army edge wrapper.** It accepts `{ error | onError, retry?, timeout?, compensate?, key?, ttl? }` so you can wrap a throwing op with retry, timeout, error mapping, and rollback in one call.
 
 **`step.try()` handles both sync and async**: It catches exceptions from sync code (like `JSON.parse`) and rejections from async code (like `fetch`).
@@ -668,6 +670,7 @@ Prefer `step.forEach()` when you want static analyzability and predictable per-i
 - The **inner** `step('processItem', () => deps.processItem(item))` or `step.retry('processItem', …)` inside `run` is **required**: it provides retries, caching, timeout, and typed error propagation for the actual operation.
 - A `run` body that is `step.retry(...)` or `step.withTimeout(...)` counts as that inner step: the diagram keeps its retry or timeout policy, and its errors come from the dep signature.
 - **MUST NOT** remove the inner `step(...)` thinking it is redundant. Both layers are intentional: forEach for structure, inner step for the engine.
+- Each `run` item also runs as a step under the loop id, reported after the steps inside it. A Result the body returns is unwrapped: `run: (item) => deps.ship(item)` collects the values, and an `err` fails the loop at that item.
 
 ### Basic Usage
 

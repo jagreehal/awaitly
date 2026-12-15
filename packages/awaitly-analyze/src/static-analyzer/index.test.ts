@@ -5,8 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { readFileSync } from "fs";
-import { join } from "path";
+import { readFixture } from "../test-utils";
 import {
   analyzeWorkflowSource,
   resetIdCounter,
@@ -34,8 +33,6 @@ import type {
 import { getStaticChildren } from "../types";
 import { validateStrict } from "../strict-diagnostics";
 
-// Test fixtures directory
-const FIXTURES_DIR = join(__dirname, "..", "__fixtures__");
 
 /** step.forEach over a typed dep, with `run` delegating to the given step helper call. */
 function forEachHelperSource(runBody: string): string {
@@ -72,7 +69,6 @@ function findLoop(nodes: StaticFlowNode[]): StaticLoopNode | undefined {
   }
   return undefined;
 }
-const JSDOC_FIXTURES_DIR = join(FIXTURES_DIR, "jsdoc");
 
 function collectStepNodes(root: { children: StaticFlowNode[] }): StaticStepNode[] {
   const steps: StaticStepNode[] = [];
@@ -4554,7 +4550,9 @@ async function run() {
 
         const loopNode = findLoop(results[0].root.children);
         expect(loopNode).toBeDefined();
-        expect(loopNode!.body).toHaveLength(1);
+        // The runtime runs each item as a step under the loop id, after the helper step inside it.
+        expect(loopNode!.body).toHaveLength(2);
+        expect(loopNode!.body[1]).toMatchObject({ type: "step", stepId: loopNode!.loopId, wrapper: true });
         const bodyStep = loopNode!.body[0] as StaticStepNode;
         expect(bodyStep.type).toBe("step");
         expect(bodyStep.stepId).toBe("submitPayment");
@@ -4915,7 +4913,7 @@ async function run() {
 
   describe("JSDoc extraction", () => {
     function loadJsdocFixture(name: string): string {
-      return readFileSync(join(JSDOC_FIXTURES_DIR, name), "utf-8");
+      return readFixture("jsdoc", name);
     }
 
     it("workflow-jsdoc-only: root has jsdocDescription, no description", () => {
@@ -5393,10 +5391,7 @@ async function run() {
 
   describe("Fixture: sample-workflow.ts", () => {
     it("should detect correct step count and conditionals", () => {
-      const source = readFileSync(
-        join(FIXTURES_DIR, "sample-workflow.ts"),
-        "utf-8"
-      );
+      const source = readFixture("sample-workflow.ts");
 
       const results = analyzeWorkflowSource(source);
 
@@ -5418,10 +5413,7 @@ async function run() {
     });
 
     it("should extract step keys and names", () => {
-      const source = readFileSync(
-        join(FIXTURES_DIR, "sample-workflow.ts"),
-        "utf-8"
-      );
+      const source = readFixture("sample-workflow.ts");
 
       const results = analyzeWorkflowSource(source);
       const root = results[0].root;
@@ -5475,10 +5467,7 @@ async function run() {
 
   describe("Fixture: conditional-helper-workflow.ts", () => {
     it("should detect when/unless helpers", () => {
-      const source = readFileSync(
-        join(FIXTURES_DIR, "conditional-helper-workflow.ts"),
-        "utf-8"
-      );
+      const source = readFixture("conditional-helper-workflow.ts");
 
       const results = analyzeWorkflowSource(source);
       const stats = results[0]?.metadata?.stats;
@@ -5490,10 +5479,7 @@ async function run() {
 
   describe("Fixture: false-positive-workflow.ts", () => {
     it("should not count false positives as step calls", () => {
-      const source = readFileSync(
-        join(FIXTURES_DIR, "false-positive-workflow.ts"),
-        "utf-8"
-      );
+      const source = readFixture("false-positive-workflow.ts");
 
       const results = analyzeWorkflowSource(source);
       const stats = results[0]?.metadata?.stats;
@@ -5897,10 +5883,7 @@ async function run() {
   // ===========================================================================
   describe("Kitchen Sink -- all IR node types", () => {
     it("should detect every IR node type from the kitchen-sink fixture", () => {
-      const source = readFileSync(
-        join(FIXTURES_DIR, "kitchen-sink.ts"),
-        "utf-8"
-      );
+      const source = readFixture("kitchen-sink.ts");
       const results = analyzeWorkflowSource(source);
 
       // Find the kitchenSink workflow (not the otherWorkflow)
@@ -6143,10 +6126,7 @@ async function run() {
   // ===========================================================================
   describe("Saga Kitchen Sink", () => {
     it("should detect saga patterns in non-destructured form", () => {
-      const source = readFileSync(
-        join(FIXTURES_DIR, "kitchen-sink-saga.ts"),
-        "utf-8"
-      );
+      const source = readFixture("kitchen-sink-saga.ts");
       const results = analyzeWorkflowSource(source);
 
       const orderResult = results.find(
@@ -6175,10 +6155,7 @@ async function run() {
     });
 
     it("should detect destructured saga workflow (saga steps require saga.step() form)", () => {
-      const source = readFileSync(
-        join(FIXTURES_DIR, "kitchen-sink-saga.ts"),
-        "utf-8"
-      );
+      const source = readFixture("kitchen-sink-saga.ts");
       const results = analyzeWorkflowSource(source);
 
       const destructuredResult = results.find(

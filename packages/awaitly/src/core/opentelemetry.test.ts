@@ -27,9 +27,11 @@ import { createWorkflow } from '../workflow-entry';
 
 describe('automatic OpenTelemetry tracing', () => {
   const exporter = new InMemorySpanExporter();
+
   const provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
+
   const contextManager = new AsyncLocalStorageContextManager();
 
   beforeAll(() => {
@@ -56,6 +58,7 @@ describe('automatic OpenTelemetry tracing', () => {
           childTracer.startActiveSpan('database query', async (span) => {
             await Promise.resolve();
             span.end();
+
             return ok({ id: 'user-1' });
           }),
         );
@@ -93,6 +96,7 @@ describe('automatic OpenTelemetry tracing', () => {
           'fetch-user',
           async () => {
             attempts++;
+
             return attempts === 1
               ? err({ type: 'UPSTREAM_BUSY', retryable: true })
               : ok({ id: 'user-1' });
@@ -113,6 +117,7 @@ describe('automatic OpenTelemetry tracing', () => {
 
     const spans = exporter.getFinishedSpans();
     const stepSpan = spans.find((span) => span.name === 'step fetch-user');
+
     const attemptSpans = spans
       .filter((span) => span.name === 'attempt fetch-user')
       .sort(
@@ -182,9 +187,11 @@ describe('automatic OpenTelemetry tracing', () => {
   it('records cancellation as a distinct outcome instead of an error', async () => {
     const controller = new AbortController();
     let markStepStarted: (() => void) | undefined;
+
     const stepStarted = new Promise<void>((resolve) => {
       markStepStarted = resolve;
     });
+
     const workflow = createWorkflow('cancel-profile', {});
 
     const pending = workflow.run(
@@ -200,6 +207,7 @@ describe('automatic OpenTelemetry tracing', () => {
                 { once: true },
               );
             });
+
             return ok('unreachable');
           },
           { retry: { attempts: 2, initialDelay: 0 } },
@@ -217,6 +225,7 @@ describe('automatic OpenTelemetry tracing', () => {
     const spans = exporter.getFinishedSpans();
     const runSpan = spans.find((span) => span.name === 'run cancel-profile');
     const stepSpan = spans.find((span) => span.name === 'step wait-for-abort');
+
     const attemptSpan = spans.find(
       (span) => span.name === 'attempt wait-for-abort',
     );
@@ -234,6 +243,7 @@ describe('automatic OpenTelemetry tracing', () => {
       await step('reserve', async () => ok('reservation-1'), {
         compensate: async () => ok(undefined),
       });
+
       return step('charge', async () => err({ type: 'CARD_DECLINED' }));
     });
 
@@ -244,6 +254,7 @@ describe('automatic OpenTelemetry tracing', () => {
     const sagaSpan = spans.find((span) => span.name === 'saga');
     const reserveSpan = spans.find((span) => span.name === 'saga step reserve');
     const chargeSpan = spans.find((span) => span.name === 'saga step charge');
+
     const compensateSpan = spans.find(
       (span) => span.name === 'compensate reserve',
     );
@@ -269,6 +280,7 @@ describe('automatic OpenTelemetry tracing', () => {
       await step('reserve-stock', async () => ok('reservation-1'), {
         compensate: async () => ok(undefined),
       });
+
       return step('charge-card', async () => err({ type: 'CARD_DECLINED' }));
     });
 
@@ -277,6 +289,7 @@ describe('automatic OpenTelemetry tracing', () => {
 
     const spans = exporter.getFinishedSpans();
     const runSpans = spans.filter((span) => span.name === 'run workflow-saga');
+
     const compensateSpan = spans.find(
       (span) => span.name === 'compensate reserve-stock',
     );
@@ -296,6 +309,7 @@ describe('automatic OpenTelemetry tracing', () => {
           profile: () =>
             childTracer.startActiveSpan('fetch profile', (span) => {
               span.end();
+
               return ok('profile');
             }),
           activity: () => ok('activity'),
@@ -307,24 +321,35 @@ describe('automatic OpenTelemetry tracing', () => {
     await provider.forceFlush();
 
     const spans = exporter.getFinishedSpans();
+
     const scopeSpan = spans.find(
       (span) => span.name === 'parallel load-dashboard',
     );
+
     const childSpan = spans.find((span) => span.name === 'fetch profile');
+
+    const operationSpan = spans.find(
+      (span) => span.name === 'step load-dashboard.profile',
+    );
 
     expect(scopeSpan?.attributes).toMatchObject({
       'awaitly.scope.type': 'parallel',
       'awaitly.scope.name': 'load-dashboard',
       'awaitly.outcome': 'success',
     });
-    expect(childSpan?.parentSpanContext?.spanId).toBe(
+    // Each operation is a step: its span sits under the scope, and work inside it under the step.
+    expect(operationSpan?.parentSpanContext?.spanId).toBe(
       scopeSpan?.spanContext().spanId,
+    );
+    expect(childSpan?.parentSpanContext?.spanId).toBe(
+      operationSpan?.spanContext().spanId,
     );
   });
 
   it('keeps concurrent runs in separate trace trees', async () => {
     const childTracer = trace.getTracer('awaitly-test-concurrency');
     let release: (() => void) | undefined;
+
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
@@ -334,10 +359,12 @@ describe('automatic OpenTelemetry tracing', () => {
         async ({ step }) =>
           step('shared-name', async () => {
             await gate;
+
             return childTracer.startActiveSpan(
               `child ${workflowId}`,
               (span) => {
                 span.end();
+
                 return ok(workflowId);
               },
             );
@@ -352,17 +379,20 @@ describe('automatic OpenTelemetry tracing', () => {
     await provider.forceFlush();
 
     const spans = exporter.getFinishedSpans();
+
     for (const workflowId of ['run-a', 'run-b']) {
       const runSpan = spans.find(
         (span) =>
           span.attributes['awaitly.workflow.id'] === workflowId &&
           span.name === 'run concurrent',
       );
+
       const stepSpan = spans.find(
         (span) =>
           span.attributes['awaitly.workflow.id'] === workflowId &&
           span.name === 'step shared-name',
       );
+
       const childSpan = spans.find(
         (span) => span.name === `child ${workflowId}`,
       );
@@ -382,6 +412,7 @@ describe('automatic OpenTelemetry tracing', () => {
         const parsed = await step.try('parse', async () => 42, {
           error: { type: 'PARSE_FAILED' as const },
         });
+
         return step.fromResult('validate', async () => ok(parsed), {
           onError: () => ({ type: 'INVALID' as const }),
         });
@@ -448,6 +479,7 @@ describe('automatic OpenTelemetry tracing', () => {
   it('warns once, while an SDK is recording, when a run has no name', async () => {
     resetUnnamedRunWarning();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
     try {
       await run(async () => 'named', { workflowName: 'checkout' });
       expect(warn).not.toHaveBeenCalled();

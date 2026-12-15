@@ -1921,7 +1921,7 @@ export function createWorkflow<
         id: string,
         items: Iterable<T> | AsyncIterable<T>,
         options: ForEachRunOptions<T, R, readonly string[]> | ForEachItemOptions<T, R>
-      ): Promise<R[]> => {
+      ) => {
         if ("item" in options) {
           const originalItem = options.item;
           return realStep.forEach(id, items, {
@@ -1937,6 +1937,7 @@ export function createWorkflow<
             },
           });
         }
+
         return realStep.forEach(id, items, options);
       }) as RunStep<E>["forEach"];
 
@@ -2036,6 +2037,17 @@ export function createWorkflow<
       const compensationErrors: Array<{ stepName?: string; error: unknown }> = [];
       for (let i = compensations.length - 1; i >= 0; i--) {
         const comp = compensations[i];
+        const compensationStart = performance.now();
+        const reportCompensation = (error?: { error: unknown }) =>
+          emitEvent({
+            type: "step_compensate",
+            workflowId,
+            name: comp.stepName,
+            ts: Date.now(),
+            durationMs: performance.now() - compensationStart,
+            ok: !error,
+            ...error,
+          });
         try {
           const outcome = await withCompensationSpan(
             { enabled: telemetry, workflowId, stepName: comp.stepName ?? "anonymous" },
@@ -2046,9 +2058,13 @@ export function createWorkflow<
           // stays gone. Non-Result returns are ignored, so void is unchanged.
           if (isDepResultShaped(outcome) && !outcome.ok) {
             compensationErrors.push({ stepName: comp.stepName, error: outcome.error });
+            reportCompensation({ error: outcome.error });
+          } else {
+            reportCompensation();
           }
         } catch (compErr) {
           compensationErrors.push({ stepName: comp.stepName, error: compErr });
+          reportCompensation({ error: compErr });
         }
       }
       if (compensationErrors.length > 0) {

@@ -60,7 +60,7 @@ export interface WorkflowTrace {
   steps: TraceStep[];
   /** Decisions in first-seen order, each with the branch the run took */
   decisions?: TraceDecision[];
-  /** Saga compensations that ran, in order (read from spans only) */
+  /** Saga compensations that ran, in order, from `step_compensate` events or compensate spans */
   compensations?: Array<{ stepId: string; status: "success" | "error" }>;
 }
 
@@ -133,6 +133,7 @@ export function traceFromEvents(events: readonly AnyWorkflowEvent[]): WorkflowTr
 
   const decisionOrder: string[] = [];
   const decisionsById = new Map<string, TraceDecision>();
+  const compensations: NonNullable<WorkflowTrace["compensations"]> = [];
 
   for (const event of events) {
     const e = event as AnyWorkflowEvent & {
@@ -144,6 +145,11 @@ export function traceFromEvents(events: readonly AnyWorkflowEvent[]): WorkflowTr
       branch?: string;
       label?: string;
     };
+
+    if (e.type === "step_compensate") {
+      compensations.push({ stepId: e.name, status: e.ok ? "success" : "error" });
+      continue;
+    }
 
     if (e.type === "decision" && e.decisionId && e.branch) {
       if (!decisionsById.has(e.decisionId)) decisionOrder.push(e.decisionId);
@@ -177,10 +183,16 @@ export function traceFromEvents(events: readonly AnyWorkflowEvent[]): WorkflowTr
     }
   }
 
-  return {
+  const trace: WorkflowTrace = {
     steps: order.map((id) => byId.get(id)!),
     decisions: decisionOrder.map((id) => decisionsById.get(id)!),
   };
+
+  if (compensations.length > 0) {
+    trace.compensations = compensations;
+  }
+
+  return trace;
 }
 
 // =============================================================================

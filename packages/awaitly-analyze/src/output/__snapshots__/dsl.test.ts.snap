@@ -399,7 +399,7 @@ exports[`renderWorkflowDSL > Fixture-based DSL output > produces expected DSL fo
         "type": "join",
       },
       {
-        "id": "parallel.Fetch posts and friends.fetchPosts",
+        "id": "Fetch posts and friends.posts",
         "inputType": undefined,
         "label": "posts (dep: fetchPosts)",
         "location": {
@@ -413,7 +413,7 @@ exports[`renderWorkflowDSL > Fixture-based DSL output > produces expected DSL fo
         "type": "step",
       },
       {
-        "id": "parallel.Fetch posts and friends.fetchFriends",
+        "id": "Fetch posts and friends.friends",
         "inputType": undefined,
         "label": "friends (dep: fetchFriends)",
         "location": {
@@ -434,21 +434,21 @@ exports[`renderWorkflowDSL > Fixture-based DSL output > produces expected DSL fo
       {
         "event": "branch:0",
         "fromStateId": "parallel_fork_1",
-        "toStateId": "parallel.Fetch posts and friends.fetchPosts",
+        "toStateId": "Fetch posts and friends.posts",
       },
       {
         "event": "done",
-        "fromStateId": "parallel.Fetch posts and friends.fetchPosts",
+        "fromStateId": "Fetch posts and friends.posts",
         "toStateId": "parallel_join_2",
       },
       {
         "event": "branch:1",
         "fromStateId": "parallel_fork_1",
-        "toStateId": "parallel.Fetch posts and friends.fetchFriends",
+        "toStateId": "Fetch posts and friends.friends",
       },
       {
         "event": "done",
-        "fromStateId": "parallel.Fetch posts and friends.fetchFriends",
+        "fromStateId": "Fetch posts and friends.friends",
         "toStateId": "parallel_join_2",
       },
       {

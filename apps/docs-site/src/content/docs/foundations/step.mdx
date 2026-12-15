@@ -507,6 +507,8 @@ await step.forEach('submit-payments', payments, {
 
 `maxIterations` bounds the loop: a longer collection raises `IterationLimitError` rather than processing a prefix and reporting success.
 
+Each item runs as a step under the loop id, keyed per iteration (`submit-payments@submit-0`), so traces and spans show every item. A `run` body that returns a Result is unwrapped: `run: (p) => deps.submitPayment(p)` collects the values, and an `err` fails the loop at that item.
+
 ### Why step.forEach over manual loops?
 
 When you use a manual `for` loop, use **one literal step ID** (label) and a **per-iteration `key`** (instance). Prefer `step.forEach()` when you need full static analyzability.

@@ -320,8 +320,8 @@ function validateStep(
     }));
   }
 
-  // Check for missing errors declaration
-  if (opts.requireErrors && !node.errors) {
+  // Check for missing errors declaration; a wrapper's errors are those of the steps inside it
+  if (opts.requireErrors && !node.errors && !node.wrapper) {
     diagnostics.push(createDiagnostic({
       rule: "missing-errors",
       severity: "warning",

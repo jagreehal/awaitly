@@ -493,7 +493,9 @@ How a workflow maps onto a statechart:
 
 Rollback follows the path that ran. After an `if` or `switch`, each branch gets its own copy of the steps that follow, so a failure undoes that branch's work and nothing from the other. Loop iterations and parallel steps finish in an order you learn at runtime, so their rollback runs through an `<id>_undo` state: send `undo:<compensation>` for each completed iteration or parallel step, newest first, then `done`.
 
-Errors lead to the `failed` final state, and its `meta.errors` lists the error tags. A failed compensation ends on `compensation_failed` instead. State ids are the DSL's semantic ids with `.` and `#` replaced by `_`, since XState reads both as target syntax. `meta.stepId` keeps the authored id when it changed.
+Errors lead to the `failed` final state, and its `meta.errors` lists the error tags. A failed compensation ends on `compensation_failed` instead. State ids are the DSL's semantic ids with `.` and `#` replaced by `_`, since XState reads both as target syntax. `meta.stepId` keeps the authored id when it changed. `meta.implicit` marks an `allAsync` or `anyAsync` racer: a plain promise that never passes through the step engine, so a trace cannot show whether that state ran. Every other state matches a runtime event. When a `step.all` operation or a `step.forEach` `run` body calls steps of its own, the runtime runs that body as a step too, reported after the steps inside it. The machine draws it as a state after them, marked `meta.wrapper`. A wrapper that fails right after a step inside it, and an operation that finishes after its `step.all` already failed, are reports the replay accepts once.
+
+The machines are checked against real runs: `machine-conformance.test.ts` runs each workflow in `src/__fixtures__/conformance.ts`, revives its machine with XState v6, and replays the run's events through XState's `transition`. Every reported step and decision must be a transition the machine allows, in order, and the machine must reach the final state matching the run's result.
 
 ### JSON Output
 

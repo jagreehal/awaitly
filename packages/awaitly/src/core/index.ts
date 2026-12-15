@@ -291,6 +291,15 @@ export function errAny<E, C = unknown>(error: E, options?: { cause?: C }): Err<E
   return { ok: false as const, error, ...(cause !== undefined ? { cause } : {}) } as Err<E, C>;
 }
 
+/** A whole Result: `ok: true` with a `value`, or `ok: false` with an `error`. A plain object with an `ok` key is data. */
+function isCompleteResult(value: unknown): value is Result<unknown, unknown> {
+  if (typeof value !== "object" || value === null || !("ok" in value)) {
+    return false;
+  }
+
+  return value.ok === true ? "value" in value : value.ok === false && "error" in value;
+}
+
 // =============================================================================
 // Type Guards
 // =============================================================================
@@ -1808,7 +1817,7 @@ export interface RunStep<E = unknown> {
       id: string,
       items: Iterable<T> | AsyncIterable<T>,
       options: ForEachRunOptions<T, R, Errs>
-    ): Promise<R[]>;
+    ): Promise<Array<R extends Result<infer V, unknown> ? V : R>>;
 
     // Complex form with item callback
     <T, R>(
@@ -2205,6 +2214,8 @@ export type WorkflowEvent<E, C = unknown> =
   | { type: "decision"; workflowId: string; workflowName?: string; decisionId: string; label?: string; branch: string; value: unknown; phase?: "start" | "end"; durationMs?: number; ts: number; context?: C }
   | { type: "scope_start"; workflowId: string; workflowName?: string; scopeId: string; scopeType: ScopeType; name?: string; ts: number; context?: C }
   | { type: "scope_end"; workflowId: string; workflowName?: string; scopeId: string; ts: number; durationMs: number; winnerId?: string; context?: C }
+  // A saga compensation ran after the workflow failed: `name` is the step it undoes
+  | { type: "step_compensate"; workflowId: string; workflowName?: string; name: string; ts: number; durationMs: number; ok: boolean; error?: unknown; context?: C }
   // Retry events
   | {
       type: "step_retry";
@@ -4252,6 +4263,8 @@ async function runFn<T, E, C = void>(
           });
 
           try {
+            // The step's own exit for each failed operation: its error was already reported once.
+            const failures = new Map<string, EarlyExit<E>>();
             // Execute all operations in parallel, fail-fast on first error
             const results = await new Promise<{ key: string; result: Result<unknown, unknown> }[]>((resolve) => {
               if (keys.length === 0) {
@@ -4267,11 +4280,23 @@ async function runFn<T, E, C = void>(
                 const key = keys[i];
                 const index = i;
 
-                Promise.resolve(operations[key]())
-                  .catch((reason) => err(
-                    { type: "PROMISE_REJECTED" as const, cause: reason },
-                    { cause: { type: "PROMISE_REJECTION" as const, reason } }
-                  ))
+                // Each operation is a step named `name.key`, as in step.allSettled, so it emits its own events.
+                stepFn(`${name}.${key}`, () => operations[key]())
+                  .then(
+                    (value): Result<unknown, unknown> => ok(value),
+                    (thrown: unknown): Result<unknown, unknown> => {
+                      if (isEarlyExitE(thrown)) {
+                        failures.set(key, thrown);
+
+                        return errAny(thrown.error);
+                      }
+
+                      return err(
+                        { type: "PROMISE_REJECTED" as const, cause: thrown },
+                        { cause: { type: "PROMISE_REJECTION" as const, reason: thrown } }
+                      );
+                    }
+                  )
                   .then((result) => {
                     if (settled) return;
 
@@ -4299,8 +4324,15 @@ async function runFn<T, E, C = void>(
             const output: Record<string, unknown> = {};
             for (const { key, result } of results) {
               if (!result.ok) {
-                onError?.(result.error as unknown as E, key, context);
-                throw earlyExit(result.error as unknown as E, metaOf(result));
+                // A step's own exit already reported its error; anything else is reported here.
+                const exit = failures.get(key);
+                const error = result.error as unknown as E;
+
+                if (exit === undefined) {
+                  onError?.(error, key, context);
+                }
+
+                throw exit ?? earlyExit(error, metaOf(result));
               }
               output[key] = result.value;
             }
@@ -4592,7 +4624,17 @@ async function runFn<T, E, C = void>(
           const result: R = await withForEachScope(iteration, async () => {
             if (isRunForm) {
               const runOptions = options as ForEachRunOptions<T, R, readonly string[]>;
-              return runOptions.run(item, index);
+
+              // Each item runs as a step under the loop id, keyed per iteration. A Result
+              // the body returns is unwrapped, so an err fails the loop like any step.
+              const value = stepFn(_id, async (): Promise<Result<unknown, unknown>> => {
+                const returned: unknown = await runOptions.run(item, index);
+
+                return isCompleteResult(returned) ? returned : ok(returned);
+              });
+
+              // SAFETY: the run-form signature types each element as the body's value, with a Result unwrapped, which is what the step returns.
+              return value as Promise<R>;
             }
             const itemOptions = options as ForEachItemOptions<T, R>;
             return itemOptions.item.handler(item, index, stepFn as unknown as RunStep<unknown>);
