@@ -1,5 +1,12 @@
 # example-nextjs
 
+## 0.5.38
+
+### Patch Changes
+
+- Updated dependencies [157dedb]
+  - awaitly@7.6.0
+
 ## 0.5.37
 
 ### Patch Changes

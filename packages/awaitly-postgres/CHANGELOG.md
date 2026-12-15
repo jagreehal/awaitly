@@ -1,5 +1,12 @@
 # awaitly-postgres
 
+## 44.0.0
+
+### Patch Changes
+
+- Updated dependencies [157dedb]
+  - awaitly@7.6.0
+
 ## 43.0.1
 
 ### Patch Changes
