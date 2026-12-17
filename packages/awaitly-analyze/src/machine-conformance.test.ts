@@ -18,10 +18,13 @@ import { createAsyncLogic, initialTransition, machineFromJSON, transition } from
 import type { AnyMachineSnapshot, AnyStateMachine } from "xstate";
 import type { WorkflowEvent } from "awaitly";
 import { isSagaCompensationError } from "awaitly/durable";
+import { exploreWorkflow } from "awaitly/testing";
 import { analyzeWorkflowFile, analyzeWorkflowSource } from "./static-analyzer";
 import { fixturePath } from "./test-utils";
 import { renderMachineJSON } from "./output/machine-json";
 import type { MachineJSON, MachineJSONState } from "./output/machine-json";
+import { countsFromTraces } from "./output/autovisualizer";
+import { traceFromEvents } from "./trace";
 import * as W from "./__fixtures__/conformance";
 import { checkout } from "./__fixtures__/otel-checkout";
 
@@ -411,9 +414,9 @@ function machineFor(name: string): MachineJSON {
   return machine;
 }
 
-type Run = (onEvent: (e: AnyEvent) => void) => Promise<{ ok: boolean; error?: unknown }>;
+interface RunResult { ok: boolean; error?: unknown }
 
-function outcomeOf(result: { ok: boolean; error?: unknown }): Outcome {
+function outcomeOf(result: RunResult): Outcome {
   if (result.ok) {
     return "done";
   }
@@ -421,58 +424,43 @@ function outcomeOf(result: { ok: boolean; error?: unknown }): Outcome {
   return isSagaCompensationError(result.error) ? "compensation_failed" : "failed";
 }
 
-async function record(failing: Array<string>, run: Run): Promise<{ observations: Array<Observation>; outcome: Outcome }> {
-  W.failing.clear();
+type Explore = Parameters<typeof exploreWorkflow<typeof W.outcomes, RunResult>>[1];
 
-  for (const f of failing) {
-    W.failing.add(f);
-  }
-
-  const events: Array<AnyEvent> = [];
-  const result = await run((e) => events.push(e));
-
-  W.failing.clear();
-
-  return { observations: observe(events), outcome: outcomeOf(result) };
-}
-
-interface Case {
-  name: string;
+interface Exploration {
   workflow: string;
-  failing?: Array<string>;
-  run: Run;
-  unobserved: Array<string>;
+  /** One per input that reaches a different branch */
+  runs: Array<Explore>;
+  /** Number of paths each run has */
+  paths: Array<number>;
+  /** Invoke states the replays had to resolve without a runtime event */
+  unobserved?: Array<string>;
+  /** Transitions no path can take */
+  unreachable?: Array<string>;
 }
 
-const cases: Array<Case> = [
-  { name: "parallel then the vip branch", workflow: "profile", run: (on) => W.runProfile(true, on), unobserved: [] },
-  { name: "parallel then the plain branch", workflow: "profile", run: (on) => W.runProfile(false, on), unobserved: [] },
-  { name: "a parallel operation fails", workflow: "profile", failing: ["loadPrefs"], run: (on) => W.runProfile(true, on), unobserved: [] },
-  { name: "a step after the decision fails", workflow: "profile", failing: ["grantPerk"], run: (on) => W.runProfile(true, on), unobserved: [] },
-  { name: "forEach over items", workflow: "shipping", run: (on) => W.runShipping(["a", "b"], on), unobserved: [] },
-  { name: "forEach over no items", workflow: "shipping", run: (on) => W.runShipping([], on), unobserved: [] },
-  { name: "forEach item fails", workflow: "shipping", failing: ["shipItem"], run: (on) => W.runShipping(["a"], on), unobserved: [] },
-  { name: "forEach body with its own step", workflow: "packing", run: (on) => W.runPacking(["a", "b"], on), unobserved: [] },
-  { name: "forEach body step fails", workflow: "packing", failing: ["packItem"], run: (on) => W.runPacking(["a"], on), unobserved: [] },
-  { name: "forEach body returns an err", workflow: "packing", failing: ["labelItem"], run: (on) => W.runPacking(["a"], on), unobserved: [] },
-  { name: "step.all operation with its own step", workflow: "loading", run: (on) => W.runLoading(on), unobserved: [] },
-  { name: "step inside a step.all operation fails", workflow: "loading", failing: ["loadUser"], run: (on) => W.runLoading(on), unobserved: [] },
-  { name: "plain step.all operation fails beside a wrapped one", workflow: "loading", failing: ["loadPrefs"], run: (on) => W.runLoading(on), unobserved: [] },
-  { name: "step.branch then arm", workflow: "routing", run: (on) => W.runRouting(true, on), unobserved: [] },
-  { name: "step.branch else arm", workflow: "routing", run: (on) => W.runRouting(false, on), unobserved: [] },
-  { name: "race", workflow: "fetching", run: (on) => W.runFetching(on), unobserved: ["race_0_primary", "race_1_mirror"] },
-  { name: "race with a failing racer", workflow: "fetching", failing: ["primary"], run: (on) => W.runFetching(on), unobserved: ["race_0_primary", "race_1_mirror"] },
-  { name: "allSettled, all succeed", workflow: "checks", run: (on) => W.runChecks(on), unobserved: [] },
-  { name: "allSettled keeps a failure", workflow: "checks", failing: ["loadOrders"], run: (on) => W.runChecks(on), unobserved: [] },
-  { name: "saga succeeds", workflow: "booking", run: (on) => W.runBooking(on), unobserved: [] },
-  { name: "saga rolls back two steps", workflow: "booking", failing: ["confirm"], run: (on) => W.runBooking(on), unobserved: [] },
-  { name: "saga rolls back one step", workflow: "booking", failing: ["charge"], run: (on) => W.runBooking(on), unobserved: [] },
-  { name: "saga first step fails", workflow: "booking", failing: ["reserve"], run: (on) => W.runBooking(on), unobserved: [] },
-  { name: "checkout, a retried charge", workflow: "otelCheckout", run: (on) => checkout("small", on), unobserved: [] },
-  { name: "checkout with review, card declined", workflow: "otelCheckout", run: (on) => checkout("big", on), unobserved: [] },
+const explored: Array<Exploration> = [
+  { workflow: "profile", runs: [(c) => W.runProfile(true, c), (c) => W.runProfile(false, c)], paths: [11, 9] },
+  { workflow: "shipping", runs: [(c) => W.runShipping(["a", "b"], c), (c) => W.runShipping([], c)], paths: [4, 2] },
+  { workflow: "packing", runs: [(c) => W.runPacking(["a", "b"], c)], paths: [6] },
+  // load.user ends in ok(user), so it fails only when the step inside it does, which aborts it.
+  { workflow: "loading", runs: [(c) => W.runLoading(c)], paths: [8], unreachable: ["load_user xstate.error.actor"] },
+  { workflow: "routing", runs: [(c) => W.runRouting(true, c), (c) => W.runRouting(false, c)], paths: [3, 3] },
+  { workflow: "fetching", runs: [(c) => W.runFetching(c)], paths: [18], unobserved: ["race_0_primary", "race_1_mirror"] },
+  { workflow: "checks", runs: [(c) => W.runChecks(c)], paths: [16] },
+  { workflow: "booking", runs: [(c) => W.runBooking(c)], paths: [8] },
+  { workflow: "upgrading", runs: [(c) => W.runUpgrading(true, c), (c) => W.runUpgrading(false, c)], paths: [8, 8] },
 ];
 
-describe("generated machines accept every real run", () => {
+/** Transitions no trace took, as `state event`. */
+function untaken(machine: MachineJSON, events: Array<Array<AnyEvent>>): Array<string> {
+  const { counts } = countsFromTraces(machine, events.map((e) => traceFromEvents(e)));
+
+  return Object.entries(counts).flatMap(([state, byEvent]) =>
+    Object.entries(byEvent).flatMap(([event, n]) => (n === 0 ? [`${state} ${event}`] : []))
+  );
+}
+
+describe("generated machines accept every path", () => {
   it("accepts the start and end decision reports of step.branch", () => {
     const [ir] = analyzeWorkflowSource(`
       const workflow = createWorkflow("branching", {});
@@ -492,13 +480,63 @@ describe("generated machines accept every real run", () => {
     expect(conform(renderMachineJSON(ir), observations, "done").accepted).toBe(true);
   });
 
-  it.each(cases)("$workflow: $name", async (c) => {
-    const { observations, outcome } = await record(c.failing ?? [], c.run);
+  it.each(explored)("$workflow", async ({ workflow, runs, paths, unobserved = [], unreachable = [] }) => {
+    const machine = machineFor(workflow);
+    const unseen = new Set<string>();
 
-    const result = conform(machineFor(c.workflow), observations, outcome);
+    const found = await Promise.all(
+      runs.map((run) =>
+        exploreWorkflow(() => W.outcomes, run, {
+          check({ events, result }) {
+            const observations = observe(events);
+            const replay = conform(machine, observations, outcomeOf(result));
+            expect(replay.accepted, JSON.stringify(observations)).toBe(true);
 
-    expect(result.accepted, JSON.stringify(observations)).toBe(true);
-    expect(new Set(result.unobserved)).toEqual(new Set(c.unobserved));
+            for (const id of replay.unobserved) {
+              unseen.add(id);
+            }
+          },
+        })
+      )
+    );
+
+    expect(found.map((f) => f.length)).toEqual(paths);
+    expect(unseen).toEqual(new Set(unobserved));
+    expect(untaken(machine, found.flat().map((f) => f.events))).toEqual(unreachable);
+  });
+
+  const branching: Array<[name: string, workflow: string, run: Explore]> = [
+    ["step.if, then", "upgrading", (c) => W.runUpgrading(true, c)],
+    ["step.if, else", "upgrading", (c) => W.runUpgrading(false, c)],
+    ["both plain ifs", "prepaying", (c) => W.runPrepaying([true, true], c)],
+    ["the first plain if", "prepaying", (c) => W.runPrepaying([true, false], c)],
+    ["the second plain if", "prepaying", (c) => W.runPrepaying([false, true], c)],
+    ["neither plain if", "prepaying", (c) => W.runPrepaying([false, false], c)],
+  ];
+
+  it.each(branching)("counts each run on the copy it took: %s", async (_, workflow, run) => {
+    const machine = machineFor(workflow);
+    const runs = await exploreWorkflow(() => W.outcomes, run);
+
+    for (const { path, events, result } of runs) {
+      const { counts, unmatched } = countsFromTraces(machine, [traceFromEvents(events)]);
+      const { witness } = conform(machine, observe(events), outcomeOf(result));
+
+      const counted = Object.entries(counts).flatMap(([state, byEvent]) =>
+        Object.entries(byEvent).flatMap(([event, n]) => (n === 1 && event.startsWith("xstate.") ? [`${state} ${event}`] : []))
+      );
+
+      const replayed = witness.flatMap((e) => (e.actorId === undefined ? [] : [`${e.actorId} ${e.type}`]));
+      expect(unmatched, path).toEqual([]);
+      expect(new Set(counted), path).toEqual(new Set(replayed));
+    }
+  });
+
+  it.each(["small", "big"] as const)("otelCheckout: %s", async (size) => {
+    const events: Array<AnyEvent> = [];
+    const result = await checkout(size, (e) => { events.push(e); });
+
+    expect(conform(machineFor("otelCheckout"), observe(events), outcomeOf(result))).toMatchObject({ accepted: true, unobserved: [] });
   });
 });
 

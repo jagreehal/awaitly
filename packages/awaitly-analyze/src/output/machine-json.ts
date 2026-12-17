@@ -66,13 +66,17 @@ export interface MachineJSONState {
 
 /** What a state carries besides XState's own fields; the named keys are the ones trace tools read. */
 export interface MachineJSONMeta {
+  /** Where the source calls it */
+  location?: { filePath: string; line: number; column: number };
   /** The authored step id, when the state id had to change */
   stepId?: string;
   /** The authored decision id, when the state id had to change */
   decisionId?: string;
   /** On a compensation state: the step it undoes */
   compensationFor?: string;
-  /** A plain promise drawn as a step: no runtime event reports it */
+  /** On a compensation state: the copy that runs once an earlier compensation has failed */
+  afterFailure?: true;
+  /** No runtime event reports this state: a plain promise, `if`, `switch`, loop or race */
   implicit?: true;
   /** Runs around the steps before it; when one of them fails, its own failure follows. */
   wrapper?: true;
@@ -148,9 +152,12 @@ function stateId(ctx: Ctx, raw: string): string {
   return id;
 }
 
-function location(loc?: SourceLocation): Record<string, unknown> {
+function location(loc?: SourceLocation): Pick<MachineJSONMeta, "location"> {
   return loc ? { location: { filePath: loc.filePath, line: loc.line, column: loc.column } } : {};
 }
+
+/** Meta for a state the workflow passes through without telling the runtime. */
+const unreported = (loc?: SourceLocation): MachineJSONMeta => ({ implicit: true, ...location(loc) });
 
 function ensureCompensationFailed(ctx: Ctx): string {
   if (!ctx.compensationFailed) {
@@ -177,7 +184,7 @@ function afterCompensationFailure(ctx: Ctx, prev: string | undefined): string {
     id,
     description: `compensate: ${c.src} (after a failed compensation)`,
     invoke: { id, src: c.src, onDone: ref(next), onError: ref(next) },
-    meta: { compensationFor: c.forStepId },
+    meta: { compensationFor: c.forStepId, afterFailure: true },
   };
   return id;
 }
@@ -463,14 +470,14 @@ function compileNode(node: StaticFlowNode, states: Record<string, MachineJSONSta
     case "race": {
       const id = stateId(ctx, node.name ?? `race_${++ctx.counter}`);
       const racers = node.children.map((child, i) => [`race:${i}`, compileBranch([child], states, ctx)] as [string, Fragment]);
-      return choice(ctx, states, id, { description: "Race: the first to finish wins", meta: location(node.location) }, racers);
+      return choice(ctx, states, id, { description: "Race: the first to finish wins", meta: unreported(node.location) }, racers);
     }
     case "conditional": {
       const id = stateId(ctx, node.derivedId ?? `decision_${++ctx.counter}`);
       const swap = node.helper === "unless" || node.helper === "unlessOr";
       const consequent = compileBranch(node.consequent, states, ctx);
       const alternate = compileBranch(node.alternate ?? [], states, ctx);
-      return choice(ctx, states, id, { description: node.condition, meta: location(node.location) }, [
+      return choice(ctx, states, id, { description: node.condition, meta: unreported(node.location) }, [
         [swap ? "false" : "true", consequent],
         [swap ? "true" : "false", alternate],
       ]);
@@ -494,7 +501,7 @@ function compileNode(node: StaticFlowNode, states: Record<string, MachineJSONSta
       );
       // No default clause: an unmatched value falls through to whatever follows.
       if (!node.cases.some((c) => c.isDefault)) branches.push(["default", { entry: null, outs: [] }]);
-      return choice(ctx, states, id, { description: `switch: ${node.expression}`, meta: location(node.location) }, branches);
+      return choice(ctx, states, id, { description: `switch: ${node.expression}`, meta: unreported(node.location) }, branches);
     }
     case "loop": {
       const semanticId = node.loopId ?? node.derivedId;
@@ -519,7 +526,7 @@ function compileNode(node: StaticFlowNode, states: Record<string, MachineJSONSta
         id,
         description: node.iterSource ? `${node.loopType}: ${node.iterSource}` : node.loopType,
         on,
-        meta: location(node.location),
+        meta: unreported(node.location),
       };
       states[id] = state;
       return { entry: id, outs: [out(ctx, (t) => (on.done = ref(t)))] };

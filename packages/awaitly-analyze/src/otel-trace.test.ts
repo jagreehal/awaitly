@@ -4,17 +4,15 @@
  * `otel-checkout.tempo.json` holds three runs of `otel-checkout.ts`, exported
  * over OTLP by the Node SDK and fetched back from Tempo.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { analyzeWorkflowFile, analyzeWorkflowSource } from "./static-analyzer";
 import { countsFromTraces } from "./output/autovisualizer";
 import { renderMachineJSON, type MachineJSON } from "./output/machine-json";
 import { renderStaticMermaidWithTrace } from "./output/mermaid";
+import { fixturePath, readFixture } from "./test-utils";
 import { isSpanExport, tracesFromSpans, traceFromEvents } from "./trace";
 
-const fixtures = join(__dirname, "__fixtures__");
-const tempo: unknown = JSON.parse(readFileSync(join(fixtures, "otel-checkout.tempo.json"), "utf8"));
+const tempo: unknown = JSON.parse(readFixture("otel-checkout.tempo.json"));
 
 describe("tracesFromSpans", () => {
   it("reads awaitly runs back out of a Tempo trace", () => {
@@ -69,7 +67,7 @@ describe("tracesFromSpans", () => {
 });
 
 describe("countsFromTraces", () => {
-  const [ir] = analyzeWorkflowFile(join(fixtures, "otel-checkout.ts"));
+  const [ir] = analyzeWorkflowFile(fixturePath("otel-checkout.ts"));
   const machine = renderMachineJSON(ir!);
 
   it("counts every transition the traced runs took, and 0 for the rest", () => {
@@ -135,7 +133,7 @@ describe("countsFromTraces", () => {
         undo_charge_after_failure: {
           id: "undo_charge_after_failure",
           invoke: invoke("refund"),
-          meta: { compensationFor: "charge" },
+          meta: { compensationFor: "charge", afterFailure: true },
         },
         done: { id: "done", type: "final" },
         failed: { id: "failed", type: "final" },

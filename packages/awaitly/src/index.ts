@@ -216,7 +216,7 @@ export {
 export * from "./errors-entry";
 // Durations (formerly awaitly/duration)
 export * from "./duration-entry";
-export { type Clock, systemClock } from "./clock";
+export { type Clock, type DelayRange, systemClock } from "./clock";
 // Pattern matching (formerly awaitly/match — clashing names ship pre-renamed:
 // matchTag, matchTags, matchOrElse)
 export * from "./match-entry";

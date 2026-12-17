@@ -827,7 +827,7 @@ function runAnalysis(options: CliOptions, filePath: string): void {
         if (!runs) return definition;
         const { counts, unmatched } = countsFromTraces(definition, runsFor(runs, ir.root.workflowName));
         if (unmatched.length > 0) {
-          console.error(`warning: ${unmatched.length} traced step(s) had no state in ${ir.root.workflowName}: ${unmatched.join(", ")}`);
+          console.error(`warning: ${unmatched.length} traced id(s) could not be placed on one state in ${ir.root.workflowName}: ${unmatched.join(", ")}`);
         }
         return { definition, counts };
       });

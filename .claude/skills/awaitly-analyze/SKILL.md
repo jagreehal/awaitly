@@ -339,7 +339,7 @@ npx awaitly-analyze ./workflow.ts --dev --port=5000
 
 Do not invent CLI flags; consult package CLI help or README for supported options.
 
-In `--format=xstate` output, every state matches a runtime event except one marked `meta.implicit`: an `allAsync` or `anyAsync` racer. A `step.all` operation or `step.forEach` item that runs steps of its own is a state after them, marked `meta.wrapper`, with the ids it contains in `meta.wraps`.
+In `--format=xstate` output, every state matches a runtime event except one marked `meta.implicit`: an `allAsync` or `anyAsync` racer, a race, a loop, or a plain `if` or `switch`. A `step.all` operation or `step.forEach` item that runs steps of its own is a state after them, marked `meta.wrapper`, with the ids it contains in `meta.wraps`.
 
 ---
 

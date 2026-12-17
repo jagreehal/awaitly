@@ -1,10 +1,11 @@
+/// <reference types="node" />
 /**
  * CLI tests for awaitly-analyze
  *
  * Tests for CLI argument parsing and file output functionality.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { spawn, spawnSync } from "child_process";
 import { parseArgs } from "./cli";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "fs";
@@ -13,7 +14,9 @@ import { join } from "path";
 import { fileURLToPath } from "url";
 
 const CLI_PATH = join(__dirname, "..", "dist", "cli.js");
-const FIXTURES_DIR = join(__dirname, "__fixtures__");
+
+/** In the package, so a workflow here resolves `awaitly`, and outside the fixtures other tests list. */
+const FIXTURES_DIR = mkdtempSync(join(__dirname, "..", ".cli-test-"));
 const testFilePath = join(FIXTURES_DIR, "cli-test-workflow.ts");
 const multiWorkflowFilePath = join(FIXTURES_DIR, "cli-test-multi-workflow.ts");
 const conditionalWorkflowFilePath = join(FIXTURES_DIR, "cli-test-conditional-workflow.ts");
@@ -156,6 +159,10 @@ export async function copy() {
   });
 }
 `;
+
+afterAll(() => {
+  rmSync(FIXTURES_DIR, { recursive: true, force: true });
+});
 
 describe("CLI", () => {
   beforeEach(() => {

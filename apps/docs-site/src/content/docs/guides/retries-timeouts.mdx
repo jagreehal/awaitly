@@ -300,16 +300,16 @@ Randomize delays to avoid the "thundering herd" problem, when many clients retry
   attempts: 3,
   backoff: 'exponential',
   initialDelay: 100,
-  jitter: true, // Adds random variation ±50%
+  jitter: true, // The default: adds 0-25% at random
 }
 ```
 
 | Client | Retries at, without jitter | Retries at, with jitter |
 |---|---|---|
-| A | 100ms | 80ms |
-| B | 100ms | 95ms |
+| A | 100ms | 100ms |
+| B | 100ms | 107ms |
 | C | 100ms | 112ms |
-| D | 100ms | 140ms |
+| D | 100ms | 124ms |
 
 Without jitter every client retries at the same moment; with jitter the load spreads out.
 
@@ -321,17 +321,15 @@ Without jitter, if 1000 clients all fail at the same time, they all retry at the
 
 ### Jitter calculation
 
-With `jitter: true`, the actual delay is randomized within ±50% of the base delay:
+With `jitter: true`, which is the default, each delay is the base delay plus up to 25%, chosen at random:
 
 ```typescript
 // With initialDelay: 200 and jitter: true
-// Possible delays: 100ms to 300ms (200 ± 50%)
-
 // Internal calculation:
-const baseDelay = 200;
-const jitterRange = baseDelay * 0.5; // 100
-const actualDelay = baseDelay - jitterRange + (Math.random() * jitterRange * 2);
-// Results in: 100ms to 300ms
+const min = 200;
+const max = min * 1.25; // 250
+const actualDelay = Math.floor(min + (max - min) * Math.random());
+// Results in: 200ms to 250ms
 ```
 
 ## Conditional Retry
@@ -517,10 +515,10 @@ Output (immediate failure, no retries):
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `attempts` | `number` | required | Max retry attempts |
-| `backoff` | `'fixed' \| 'linear' \| 'exponential'` | `'fixed'` | Delay growth strategy |
-| `initialDelay` | `number` | `0` | Base delay in milliseconds |
-| `maxDelay` | `number` | `undefined` | Maximum delay cap |
-| `jitter` | `boolean` | `false` | Add random variation |
+| `backoff` | `'fixed' \| 'linear' \| 'exponential'` | `'exponential'` | Delay growth strategy |
+| `initialDelay` | `number` | `100` | Base delay in milliseconds |
+| `maxDelay` | `number` | `30000` | Cap on the delay, before jitter |
+| `jitter` | `boolean` | `true` | Add up to 25% to each delay at random |
 | `shouldRetry` | `(error) => boolean` | typed errors only | Condition for retry. Does not retry `UnexpectedError` or untagged throws. Alias: `retryIf`. |
 | `clock` | `Clock` | run/workflow clock, else `systemClock` | Time source for delays. Pass `createTestClock()` in tests. Policy `retry()` / `timeout()` need `clock` at wrap time. |
 

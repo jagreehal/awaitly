@@ -455,6 +455,95 @@ describe('payment saga', () => {
 Each assertion returns `{ passed, message, expected, actual }`, assert on
 `.passed`, or read `getCompensations()` directly for the raw records.
 
+### Test every path
+
+`exploreWorkflow` is model-based testing without writing the model. You name the outcomes each dep can have, and it runs your real workflow once for every order and combination of them: each branch, retry, timeout, parallel ordering and rollback. You write the rules that must hold on every path.
+
+```typescript
+import { createSagaWorkflow } from 'awaitly/durable';
+import { exploreWorkflow } from 'awaitly/testing';
+import { ok, err } from 'awaitly';
+
+const checkout = createSagaWorkflow('checkout', { reserve, release, charge, refund, ship });
+
+const runs = await exploreWorkflow(
+  () => ({
+    reserve: { held: ok({ id: 'r1' }), soldOut: err({ type: 'SOLD_OUT' }) },
+    release: { released: ok(undefined) },
+    charge: { charged: ok({ id: 'c1' }), declined: err({ type: 'DECLINED' }) },
+    refund: { refunded: ok(undefined) },
+    ship: { shipped: ok(undefined), failed: err({ type: 'SHIP_FAILED' }) },
+  }),
+  (config) =>
+    checkout.run(async ({ step, deps }) => {
+      const hold = await step('reserve', () => deps.reserve(), {
+        compensate: (h) => deps.release(h.id),
+      });
+      await step('charge', () => deps.charge(hold.id), {
+        compensate: (c) => deps.refund(c.id),
+      });
+      await step('ship', () => deps.ship());
+    }, config),
+  {
+    // Runs after every path.
+    check({ calls, result }) {
+      const charged = calls.some((c) => c.dep === 'charge' && c.outcome === 'charged');
+      const refunded = calls.some((c) => c.dep === 'refund' && c.outcome === 'refunded');
+      expect(refunded).toBe(charged && !result.ok);
+    },
+  }
+);
+
+expect(runs.map((r) => r.path)).toEqual([
+  'reserve held → charge charged → ship shipped',
+  'reserve held → charge charged → ship failed → refund refunded → release released',
+  'reserve held → charge declined → release released',
+  'reserve soldOut',
+]);
+```
+
+Remove the `refund` compensation and the test fails with the path that breaks the rule:
+
+```
+reserve held → charge charged → ship failed → release released
+expected false to be true
+```
+
+- **It works with plain `run()` too.** Have your function take its deps and options, then pass them through: `({ deps, clock, onEvent }) => checkout(deps, { clock, onEvent })`, where `checkout` calls `run(fn, { clock, onEvent })`.
+- **Pass the whole config to `run`**: `deps`, `clock` and `onEvent`. With `clock`, a retry delay or timeout is one more step in the path, shown as `time passes`, and takes no real time.
+- **A path names the call when it has to.** With two `load` calls waiting, you get `load (call 1) ok` and `load (call 2) ok`, numbered in the order the workflow made them.
+- **Every order the timing allows is a path.** A dep call can take any time, and a retry delay any value its jitter allows. So when a 100 ms retry races a 110 ms deadline, you get a path for each: `time passes (100–124 ms)` and `time passes (110 ms)`. A 200 ms retry can never beat that deadline, so it has no path. Retry events report a delay that fits the path. Timers due at the same time fire oldest first, and whatever the first one starts can finish before the second.
+- **`check` runs once for each path returned.** `run` is called more often when a retry has jitter: the explorer repeats a path with its shortest and longest delay to see whether the calls, events or result change. If they do, as when `onRetry` picks a branch, the delay becomes a step of the path: `retry delay 100 ms`. So does one that can round to 0 ms, because then the retry does not wait at all. Each gets the ends of its range, plus the shortest and longest that fit each order found.
+- **Code that reads `clock.now()` gets two paths per reading**: the earliest time it could be, and the latest. That covers one check such as "took at least 50 ms". It does not cover every combination when the code compares a time, or a retry delay, against several values, so test those bands directly. `Date.now()` is not part of the search.
+- **Declare every dep.** A dep you leave out of `outcomes` keeps its real implementation.
+- **Give a dep several `ok` outcomes when its value picks a branch**, such as `{ vip: ok({ vip: true }), plain: ok({ vip: false }) }`. If the workflow's input picks the branch, call `exploreWorkflow` once per input.
+- **Use `throwOutcome(error)`** for a dep that throws.
+- **A timed-out call can still answer later in the path**, as a real charge can land after you gave up on it. Check for that in your rules.
+- **A call with `outcome: undefined`** was still running when the workflow ended, as when another `step.all` operation fails first. A run's record stops there: calls the leftover work makes later are not in it.
+- **Build values inside the functions.** `outcomes` is called for every dep call, so a workflow that changes a value it was given cannot affect the next run. Create the workflow's input inside `run` too.
+- **The workflow must do the same thing for the same path.** Each path is a fresh run, so a dep call, step or timer that comes in another order on another run throws `the workflow is not deterministic`. Values that are new every run, such as an idempotency key, are fine.
+- **Keep inputs small.** Parallel calls and loop items multiply the paths. More than 1000 paths throws; raise it with `maxRuns`.
+
+The search finds the paths. It cannot tell you a rule is missing, so start from what must never happen: charged twice, charged without an order, a hold never released.
+
+#### Check what the paths covered
+
+`awaitly-analyze` draws the same workflow as a state machine. Count the runs against it to find the transitions no path took:
+
+```typescript
+import { analyze, countsFromTraces, renderMachineJSON, traceFromEvents } from 'awaitly-analyze';
+
+const machine = renderMachineJSON(analyze('./checkout.ts').single());
+const { counts } = countsFromTraces(machine, runs.map((r) => traceFromEvents(r.events)));
+
+const untaken = Object.entries(counts).flatMap(([state, events]) =>
+  Object.entries(events).flatMap(([event, n]) => (n === 0 ? [`${state} ${event}`] : []))
+);
+// ['release xstate.error.actor', 'refund xstate.error.actor', ...]
+```
+
+Here the list shows that no outcome makes `refund` or `release` fail. Add one, and the paths include a rollback that breaks partway.
+
 ### Event assertions
 
 Assert on workflow events for detailed behavior testing:

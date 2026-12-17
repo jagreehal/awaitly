@@ -22,11 +22,23 @@ export interface Clock {
   /**
    * Wait `ms` milliseconds, or until `signal` aborts.
    * `ms <= 0` and an already-aborted signal resolve immediately.
+   *
+   * `range` is what a jittered `ms` was picked from. A clock can ignore it;
+   * `exploreWorkflow` uses it to cover every delay the jitter allows.
    */
-  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+  sleep(ms: number, signal?: AbortSignal, range?: DelayRange): Promise<void>;
+  /** Pick a jittered delay. Without it, the delay is random. */
+  pickDelay?(range: DelayRange): number;
 }
 
-const resolveOnAbort = (
+/** The shortest and longest a jittered wait can be, in milliseconds. */
+export interface DelayRange {
+  min: number;
+  max: number;
+}
+
+/** @internal A wait that ends when `schedule` resolves it or `signal` aborts. */
+export const resolveOnAbort = (
   ms: number,
   signal: AbortSignal | undefined,
   schedule: (resolve: () => void) => { cancel: () => void }
@@ -46,14 +58,31 @@ const resolveOnAbort = (
   });
 };
 
+/** The longest one timer can wait, about 24.8 days. */
+const LONGEST_TIMER = 2 ** 31 - 1;
+
 /**
- * Real wall clock. `now()` is `Date.now()`; `sleep` is `setTimeout`.
+ * Real wall clock. `now()` is `Date.now()`. `sleep` uses as many timers in a
+ * row as the wait needs. A wait of `Infinity` lasts until `signal` aborts.
  */
 export const systemClock: Clock = {
   now: () => Date.now(),
   sleep(ms, signal) {
     return resolveOnAbort(ms, signal, (resolve) => {
-      const id = setTimeout(resolve, ms);
+      let id: ReturnType<typeof setTimeout>;
+
+      const wait = (left: number) => {
+        id = setTimeout(() => {
+          if (left > LONGEST_TIMER) {
+            wait(left - LONGEST_TIMER);
+          } else {
+            resolve();
+          }
+        }, Math.min(left, LONGEST_TIMER));
+      };
+
+      wait(ms);
+
       return { cancel: () => clearTimeout(id) };
     });
   },

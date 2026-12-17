@@ -2684,43 +2684,22 @@
     }
   },
   "packages/awaitly-analyze/src/output/autovisualizer.ts": {
-    "anti-slop/no-conditional-empty-object-spread": {
-      "count": 1
-    },
     "anti-slop/no-runtime-typeof": {
-      "count": 4
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 17
-    },
-    "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 1
     },
     "complexity": {
       "count": 1
     },
-    "curly": {
-      "count": 6
-    },
-    "no-nested-ternary": {
-      "count": 2
-    },
     "sonarjs/cognitive-complexity": {
       "count": 1
     },
     "typescript/array-type": {
-      "count": 7
+      "count": 4
     },
     "typescript/no-non-null-assertion": {
-      "count": 9
+      "count": 2
     },
     "typescript/no-unnecessary-type-assertion": {
-      "count": 9
-    },
-    "typescript/no-unsafe-type-assertion": {
-      "count": 1
-    },
-    "typescript/strict-boolean-expressions": {
       "count": 2
     }
   },
@@ -2923,7 +2902,7 @@
       "count": 12
     },
     "anti-slop/no-unsafe-dictionary-type": {
-      "count": 2
+      "count": 1
     },
     "anti-slop/require-readable-spacing": {
       "count": 86
@@ -7063,21 +7042,6 @@
     }
   },
   "packages/awaitly/src/clock.test.ts": {
-    "anti-slop/no-elapsed-time-bound": {
-      "count": 1
-    },
-    "anti-slop/no-fixed-sleep": {
-      "count": 1
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 14
-    },
-    "curly": {
-      "count": 1
-    },
-    "typescript/no-unsafe-call": {
-      "count": 3
-    },
     "unicorn/consistent-function-scoping": {
       "count": 1
     },
@@ -7093,7 +7057,7 @@
       "count": 1
     },
     "anti-slop/require-readable-spacing": {
-      "count": 5
+      "count": 4
     },
     "curly": {
       "count": 2
@@ -7433,7 +7397,7 @@
       "count": 4
     },
     "import/consistent-type-specifier-style": {
-      "count": 7
+      "count": 6
     },
     "max-lines": {
       "count": 1

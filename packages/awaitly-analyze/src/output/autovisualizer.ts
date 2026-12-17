@@ -13,21 +13,32 @@
  *   second for `else`.
  *
  * Every countable transition gets an entry, so a path no run took shows as 0.
+ * Code after a branch has a state per branch; the copy on the run's route gets
+ * the count (see `trace-route.ts`).
+ * States no runtime event reports (`meta.implicit`: an `if`, a loop, a race and
+ * its racers) get none, because a trace cannot show whether they ran.
  */
 
-import type { WorkflowTrace } from "../trace";
+import type { StepStatus, WorkflowTrace } from "../trace";
 import type { MachineJSON, MachineJSONState } from "./machine-json";
+import { authoredId, decisionEvent, nearest, routeOf } from "./trace-route";
 
 export type AutovisualizerCounts = Record<string, Record<string, number>>;
 
 export interface CountsResult {
   counts: AutovisualizerCounts;
-  /** Trace steps or decisions with no state in the machine (dynamic ids, or another workflow) */
+  /**
+   * Trace steps, decisions and compensations that got no count: no state has the
+   * id (a dynamic id, or another workflow), or several do and the trace does not
+   * show which one ran.
+   */
   unmatched: string[];
 }
 
 const DONE = "xstate.done.actor";
 const ERROR = "xstate.error.actor";
+
+const STEP_EVENT: Partial<Record<StepStatus, string>> = { success: DONE, "cache-hit": DONE, error: ERROR };
 
 function* allStates(states: Record<string, MachineJSONState> | undefined): Generator<MachineJSONState> {
   for (const state of Object.values(states ?? {})) {
@@ -36,75 +47,80 @@ function* allStates(states: Record<string, MachineJSONState> | undefined): Gener
   }
 }
 
-type Located = { state: MachineJSONState; line?: number };
-
-function lineOf(state: MachineJSONState): number | undefined {
-  const location = state.meta?.location as { line?: number } | undefined;
-  return location?.line;
-}
-
-/** Same raw id used twice: the call-site line from the span picks the state. */
-function pickByLine(candidates: Located[] | undefined, line: number | undefined): MachineJSONState | undefined {
-  if (!candidates?.length) return undefined;
-  if (candidates.length === 1) return candidates[0]!.state;
-  return candidates.find((c) => c.line !== undefined && c.line === line)?.state;
-}
+type ById = Map<string, MachineJSONState[]>;
 
 export function countsFromTraces(machine: MachineJSON, traces: readonly WorkflowTrace[]): CountsResult {
   const counts: AutovisualizerCounts = {};
-  const steps = new Map<string, Located[]>();
-  const decisions = new Map<string, Located[]>();
-  const compensations = new Map<string, Located[]>();
-  const add = (map: Map<string, Located[]>, raw: string, state: MachineJSONState) => {
-    const line = lineOf(state);
-    map.set(raw, [...(map.get(raw) ?? []), { state, ...(line !== undefined ? { line } : {}) }]);
+  const states = new Map([...allStates(machine.states)].map((s) => [s.id, s]));
+  const steps: ById = new Map();
+  const decisions: ById = new Map();
+  const compensations: ById = new Map();
+  // The copies a rollback runs once one of its compensations has failed.
+  const afterFailure: ById = new Map();
+
+  const add = (map: ById, id: string, state: MachineJSONState) => {
+    map.set(id, [...(map.get(id) ?? []), state]);
+    counts[state.id] = Object.fromEntries((state.invoke ? [DONE, ERROR] : Object.keys(state.on ?? {})).map((e) => [e, 0]));
   };
 
-  for (const state of allStates(machine.states)) {
+  for (const state of states.values()) {
     const meta = state.meta ?? {};
-    if (state.invoke && typeof meta.compensationFor === "string") {
-      // The `_after_failure` copies only run once another compensation failed.
-      if (!state.id.endsWith("_after_failure")) add(compensations, meta.compensationFor, state);
-      counts[state.id] = { [DONE]: 0, [ERROR]: 0 };
+
+    if (meta.implicit) {
+      continue;
+    }
+
+    if (state.invoke && meta.compensationFor !== undefined) {
+      add(meta.afterFailure ? afterFailure : compensations, meta.compensationFor, state);
     } else if (state.invoke) {
-      add(steps, typeof meta.stepId === "string" ? meta.stepId : state.id, state);
-      counts[state.id] = { [DONE]: 0, [ERROR]: 0 };
-    } else if (state.on && typeof meta.location === "object") {
-      const events = Object.keys(state.on);
-      if (events.length !== 2) continue;
-      add(decisions, typeof meta.decisionId === "string" ? meta.decisionId : state.id, state);
-      counts[state.id] = { [events[0]!]: 0, [events[1]!]: 0 };
+      add(steps, authoredId(state), state);
+    } else if (state.on && typeof meta.location === "object" && Object.keys(state.on).length === 2) {
+      add(decisions, authoredId(state), state);
     }
   }
 
   const unmatched = new Set<string>();
+
   for (const trace of traces) {
+    let route: Set<string> | undefined;
+
+    /** The one state a report belongs to, if the trace can tell. */
+    const locate = (label: string, candidates: readonly MachineJSONState[] = [], line?: number) => {
+      const near = nearest(candidates, line);
+      const onRoute = near.length > 1 ? near.filter((s) => (route ??= routeOf(states, machine.initial, trace)).has(s.id)) : near;
+
+      if (onRoute.length === 1) {
+        return onRoute[0];
+      }
+
+      unmatched.add(label);
+
+      return undefined;
+    };
+
+    const count = (state: MachineJSONState | undefined, event: string | undefined) => {
+      if (state && event !== undefined) {
+        counts[state.id]![event]! += 1;
+      }
+    };
+
     for (const step of trace.steps) {
-      const state = pickByLine(steps.get(step.stepId), step.location?.line);
-      if (!state) {
-        unmatched.add(step.stepId);
-        continue;
-      }
-      const event = step.status === "success" || step.status === "cache-hit" ? DONE : step.status === "error" ? ERROR : undefined;
-      if (event) counts[state.id]![event]! += 1;
+      count(locate(step.stepId, steps.get(step.stepId), step.location?.line), STEP_EVENT[step.status]);
     }
-    for (const compensation of trace.compensations ?? []) {
-      const state = compensations.get(compensation.stepId)?.[0]?.state;
-      if (!state) {
-        unmatched.add(`compensate ${compensation.stepId}`);
-        continue;
+
+    let running = compensations;
+
+    for (const { stepId, status } of trace.compensations ?? []) {
+      count(locate(`compensate ${stepId}`, running.get(stepId)), status === "success" ? DONE : ERROR);
+
+      if (status === "error") {
+        running = afterFailure;
       }
-      counts[state.id]![compensation.status === "success" ? DONE : ERROR]! += 1;
     }
-    for (const decision of trace.decisions ?? []) {
-      const state = pickByLine(decisions.get(decision.decisionId), undefined);
-      if (!state?.on) {
-        unmatched.add(decision.decisionId);
-        continue;
-      }
-      const [thenEvent, elseEvent] = Object.keys(state.on);
-      const event = decision.branch === "then" ? thenEvent : decision.branch === "else" ? elseEvent : undefined;
-      if (event) counts[state.id]![event]! += 1;
+
+    for (const { decisionId, branch } of trace.decisions ?? []) {
+      const state = locate(decisionId, decisions.get(decisionId));
+      count(state, state && decisionEvent(state, branch));
     }
   }
 
