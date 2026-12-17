@@ -624,7 +624,7 @@ const result = await processOrder.run(async ({ step, deps }) => {
 | Parallel (named results) | `step.all(name, shape, opts?)` | `step.all('fetchAll', { user: () => deps.getUser(id), posts: () => deps.getPosts(id) })` |
 | Parallel over array | `step.map(id, items, mapper, opts?)` | `step.map('fetchUsers', ids, (id) => deps.getUser(id))` |
 | First-to-succeed | `step.race(name, callback)` | `step.race('fastest', () => anyAsync([primary(), fallback()]))` |
-| Sleep/delay | `step.sleep(id, duration, opts?)` | `step.sleep('rate-limit', '1s')` |
+| Sleep/delay, any length | `step.sleep(id, duration, opts?)` | `step.sleep('rate-limit', '1s')` |
 
 **Specialized** — when you need them:
 
@@ -1358,6 +1358,61 @@ console.log(`Took ${result.durationMs}ms`);
 ```
 
 **Import:** `'awaitly/testing'` — exports `testWorkflow`, `TestWorkflowResult`, `TestWorkflowOptions`, `TestStepResult`.
+
+### Every path (model-based testing)
+
+Use `exploreWorkflow` for workflows that charge, reserve or roll back. It runs the real workflow once for every order and combination of the dep outcomes you name, and checks each run.
+
+```typescript
+import { createSagaWorkflow } from 'awaitly/durable';
+import { exploreWorkflow } from 'awaitly/testing';
+import { ok, err } from 'awaitly';
+
+const checkout = createSagaWorkflow('checkout', { reserve, release, charge, refund, ship });
+
+const runs = await exploreWorkflow(
+  () => ({
+    reserve: { held: ok({ id: 'r1' }), soldOut: err({ type: 'SOLD_OUT' }) },
+    release: { released: ok(undefined) },
+    charge: { charged: ok({ id: 'c1' }), declined: err({ type: 'DECLINED' }) },
+    refund: { refunded: ok(undefined) },
+    ship: { shipped: ok(undefined), failed: err({ type: 'SHIP_FAILED' }) },
+  }),
+  (config) =>
+    checkout.run(async ({ step, deps }) => {
+      const hold = await step('reserve', () => deps.reserve(), {
+        compensate: (h) => deps.release(h.id),
+      });
+      await step('charge', () => deps.charge(hold.id), {
+        compensate: (c) => deps.refund(c.id),
+      });
+      await step('ship', () => deps.ship());
+    }, config),
+  {
+    // Runs after every path.
+    check({ calls, result }) {
+      const charged = calls.some((c) => c.dep === 'charge' && c.outcome === 'charged');
+      const refunded = calls.some((c) => c.dep === 'refund' && c.outcome === 'refunded');
+      expect(refunded).toBe(charged && !result.ok);
+    },
+  }
+);
+
+expect(runs.map((r) => r.path)).toEqual([
+  'reserve held → charge charged → ship shipped',
+  'reserve held → charge charged → ship failed → refund refunded → release released',
+  'reserve held → charge declined → release released',
+  'reserve soldOut',
+]);
+```
+
+- Pass the whole `config` (`deps`, `clock`, `onEvent`) to `run`. Retry delays and timeouts then become steps in the path and take no real time.
+- Plain `run()` works too: `({ deps, clock, onEvent }) => checkout(deps, { clock, onEvent })`, where `checkout` passes the options to `run(fn, options)`.
+- Declare **every** dep: one left out runs for real.
+- Build values inside the `outcomes` function and inputs inside `run`, so no run sees what another changed.
+- Give a dep several `ok` outcomes when its value picks a branch. Explore once per input when the input picks it.
+- Write `check` from the requirements, such as "a customer with no order is never charged".
+- Keep inputs small. More than `maxRuns` (1000) paths throws.
 
 ---
 

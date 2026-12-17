@@ -25,6 +25,7 @@
 export {
   // Types
   type ScriptedOutcome,
+  type ThrowOutcome,
   type StepInvocation,
   type AssertionResult,
   type TestHarnessOptions,
@@ -80,6 +81,17 @@ export {
   type TestWorkflowOptions,
   type TestStepResult,
 } from "./testing";
+
+// Every path through a workflow
+export {
+  exploreWorkflow,
+  type DepOutcomes,
+  type ExploreContext,
+  type ExploreOptions,
+  type ExploredCall,
+  type ExploredDeps,
+  type ExploredRun,
+} from "./testing/explore";
 
 // Store Conformance — the contract every durable store adapter must satisfy.
 export {

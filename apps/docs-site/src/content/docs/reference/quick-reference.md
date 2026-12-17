@@ -587,7 +587,7 @@ Use the task-shaped entry point for the capability you need. Everything is a **n
 | `awaitly/result` | Result types only (smallest bundle; sizes in docs are minified, not gzipped) |
 | `awaitly` | The front door: Result types, `run()`, `createWorkflow()`, per-dep policies, circuit breakers, rate limiting, caching, singleflight, pattern matching, durations, pre-built errors, and batch processing |
 | `awaitly/durable` | Production machinery: durable execution, snapshot persistence, saga/compensation, human-in-the-loop, streaming stores, webhooks, and the low-level engine |
-| `awaitly/testing` | Test utilities (`createWorkflowHarness`, scripted outcomes, assertions) |
+| `awaitly/testing` | Test utilities (`createWorkflowHarness`, scripted outcomes, assertions, `exploreWorkflow` for every path) |
 
 ---
 

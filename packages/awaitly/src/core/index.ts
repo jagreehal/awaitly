@@ -159,7 +159,8 @@ import {
   isRetryableFailure,
   isRetryableResultFailure,
 } from "../errors";
-import { type Clock, systemClock } from "../clock";
+import { systemClock } from "../clock";
+import type { Clock, DelayRange } from "../clock";
 // Runtime import, but not a cycle: streaming/types imports only `type` from core.
 import { isStreamError } from "../streaming/types";
 import { bindSteps, type BoundSteps, type StepCallable } from "./bound-steps";
@@ -2568,11 +2569,18 @@ function isMapperException(e: unknown): e is MapperException {
 // Retry and Timeout Utilities
 // =============================================================================
 
+/** @internal A retry delay, and how to wait for it. */
+interface RetryDelay {
+  delay: number;
+  wait: () => Promise<void>;
+}
+
 /**
  * Calculate the delay for a retry attempt based on the backoff strategy.
  * @internal
  */
 function calculateRetryDelay(
+  clock: Clock,
   attempt: number,
   options: {
     backoff: BackoffStrategy;
@@ -2580,7 +2588,7 @@ function calculateRetryDelay(
     maxDelay: number;
     jitter: boolean;
   }
-): number {
+): RetryDelay {
   const { backoff, initialDelay, maxDelay, jitter } = options;
 
   let delay: number;
@@ -2600,13 +2608,17 @@ function calculateRetryDelay(
   // Apply max cap
   delay = Math.min(delay, maxDelay);
 
-  // Apply jitter (0-25% of delay)
-  if (jitter) {
-    const jitterAmount = delay * 0.25 * Math.random();
-    delay = delay + jitterAmount;
+  const min = Math.floor(delay);
+
+  if (!jitter) {
+    return { delay: min, wait: () => clock.sleep(min) };
   }
 
-  return Math.floor(delay);
+  // Jitter adds 0-25% of the delay. Math.random() is below 1, so the full 25% is never reached.
+  const range: DelayRange = { min, max: Math.max(min, Math.ceil(delay * 1.25) - 1) };
+  const picked = clock.pickDelay?.(range) ?? Math.floor(delay + delay * 0.25 * Math.random());
+
+  return { delay: picked, wait: () => clock.sleep(picked, undefined, range) };
 }
 
 /**
@@ -2662,9 +2674,9 @@ export async function retryAsync<T, E>(
         (effective.shouldRetry?.(result.error, attempt) ??
           isRetryableResultFailure(result.error))
       ) {
-        const delay = calculateRetryDelay(attempt, effective);
+        const { delay, wait } = calculateRetryDelay(clock, attempt, effective);
         effective.onRetry(result.error, attempt, delay);
-        await clock.sleep(delay);
+        await wait();
         continue;
       }
       return result;
@@ -2673,9 +2685,9 @@ export async function retryAsync<T, E>(
         attempt < attempts &&
         (effective.shouldRetry?.(thrown, attempt) ?? isRetryableFailure(thrown))
       ) {
-        const delay = calculateRetryDelay(attempt, effective);
+        const { delay, wait } = calculateRetryDelay(clock, attempt, effective);
         effective.onRetry(thrown, attempt, delay);
-        await clock.sleep(delay);
+        await wait();
         continue;
       }
       throw thrown;
@@ -2936,6 +2948,8 @@ function runFn<T, E = never, C = void>(
     graph?: DeclaredGraph;
     telemetry?: boolean;
     attributes?: Attributes;
+    /** Clock for retry delays, `step.sleep`, and `step.withTimeout`. */
+    clock?: Clock;
     /** @internal External signal for workflow-level cancellation. */
     _workflowSignal?: AbortSignal;
     /** @internal */
@@ -2998,6 +3012,8 @@ function runFn<
     graph?: DeclaredGraph;
     telemetry?: boolean;
     attributes?: Attributes;
+    /** Clock for retry delays, `step.sleep`, and `step.withTimeout`. */
+    clock?: Clock;
     /** @internal External signal for workflow-level cancellation. */
     _workflowSignal?: AbortSignal;
     /** @internal */
@@ -3050,6 +3066,8 @@ function runFn<
     graph?: DeclaredGraph;
     telemetry?: boolean;
     attributes?: Attributes;
+    /** Clock for retry delays, `step.sleep`, and `step.withTimeout`. */
+    clock?: Clock;
     /** @internal External signal for workflow-level cancellation. */
     _workflowSignal?: AbortSignal;
     /** @internal */
@@ -3415,7 +3433,7 @@ async function runFn<T, E, C = void>(
                 (effectiveRetry.shouldRetry?.(result.error, attempt) ??
                   isRetryableResultFailure(result.error))
               ) {
-                const delay = calculateRetryDelay(attempt, effectiveRetry);
+                const { delay, wait } = calculateRetryDelay(clock, attempt, effectiveRetry);
 
                 // Emit retry event
                 emitEvent({
@@ -3434,7 +3452,7 @@ async function runFn<T, E, C = void>(
                 });
 
                 effectiveRetry.onRetry(result.error, attempt, delay);
-                await clock.sleep(delay);
+                await wait();
                 continue;
               }
 
@@ -3544,7 +3562,7 @@ async function runFn<T, E, C = void>(
                   (effectiveRetry.shouldRetry?.(thrown, attempt) ??
                     isRetryableFailure(thrown))
                 ) {
-                  const delay = calculateRetryDelay(attempt, effectiveRetry);
+                  const { delay, wait } = calculateRetryDelay(clock, attempt, effectiveRetry);
 
                   emitEvent({
                     type: "step_retry",
@@ -3562,7 +3580,7 @@ async function runFn<T, E, C = void>(
                   });
 
                   effectiveRetry.onRetry(thrown, attempt, delay);
-                  await clock.sleep(delay);
+                  await wait();
                   continue;
                 }
 
@@ -3625,7 +3643,7 @@ async function runFn<T, E, C = void>(
                 (effectiveRetry.shouldRetry?.(thrown, attempt) ??
                   isRetryableFailure(thrown))
               ) {
-                const delay = calculateRetryDelay(attempt, effectiveRetry);
+                const { delay, wait } = calculateRetryDelay(clock, attempt, effectiveRetry);
 
                 emitEvent({
                   type: "step_retry",
@@ -3643,7 +3661,7 @@ async function runFn<T, E, C = void>(
                 });
 
                 effectiveRetry.onRetry(thrown, attempt, delay);
-                await clock.sleep(delay);
+                await wait();
                 continue;
               }
 

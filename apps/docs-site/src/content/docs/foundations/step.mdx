@@ -329,7 +329,7 @@ flowchart TD
 
 Pause execution for a specified duration. Use for intentional delays between operations (rate limiting, polling intervals, debouncing). Respects workflow cancellation.
 
-`step.sleep` requires an ID as the first argument: `step.sleep(id, duration, options?)`. Use optional `key` for per-iteration identity (e.g. in loops).
+`step.sleep` requires an ID as the first argument: `step.sleep(id, duration, options?)`. Use optional `key` for per-iteration identity (e.g. in loops). A sleep can be any length, such as `"30d"`. Pass `Duration.infinity` to wait until the workflow is aborted.
 
 ### Basic usage
 

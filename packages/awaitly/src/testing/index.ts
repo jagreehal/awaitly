@@ -49,6 +49,9 @@ export type ScriptedOutcome<T = unknown, E = unknown> =
   | { type: "err"; error: E }
   | { type: "throw"; error: unknown };
 
+/** The outcome of an operation that throws. */
+export type ThrowOutcome = Extract<ScriptedOutcome, { type: "throw" }>;
+
 /**
  * Step invocation record.
  */
@@ -839,7 +842,7 @@ export function errOutcome<E>(error: E): ScriptedOutcome<never, E> {
 /**
  * Helper to create throw outcomes.
  */
-export function throwOutcome(error: unknown): ScriptedOutcome<never, never> {
+export function throwOutcome(error: unknown): ThrowOutcome {
   return { type: "throw", error };
 }
 
