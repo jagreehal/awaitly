@@ -1,5 +1,12 @@
 # awaitly-visualizer
 
+## 44.0.0
+
+### Patch Changes
+
+- Updated dependencies [53be8ad]
+  - awaitly@7.7.0
+
 ## 43.0.0
 
 ### Patch Changes
