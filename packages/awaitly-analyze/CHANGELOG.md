@@ -1,5 +1,13 @@
 # awaitly-analyze
 
+## 0.42.1
+
+### Patch Changes
+
+- Updated dependencies [8139f38]
+  - awaitly@7.8.0
+  - awaitly-visualizer@45.0.0
+
 ## 0.42.0
 
 ### Minor Changes
