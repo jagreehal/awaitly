@@ -30,7 +30,7 @@
  */
 
 import { err, type Result, type AsyncResult } from "./core";
-import { type Clock, systemClock } from "./clock";
+import { type Clock, steadyTime, systemClock } from "./clock";
 
 // =============================================================================
 // Types
@@ -65,8 +65,10 @@ export interface CircuitBreakerConfig {
   windowSize: number;
 
   /**
-   * Maximum number of test requests allowed in HALF_OPEN state.
+   * Maximum number of test requests allowed in HALF_OPEN state. Others are
+   * rejected with `CircuitOpenError`.
    * If all succeed, circuit closes. If any fail, circuit reopens.
+   * If they have not all settled after `resetTimeout`, a new set is allowed.
    * @default 3
    */
   halfOpenMax: number;
@@ -247,6 +249,7 @@ export function createCircuitBreaker(
     ...config,
   };
   const clock = effectiveConfig.clock ?? systemClock;
+  const readTime = steadyTime(() => clock.now());
 
   let state: CircuitState = "CLOSED";
   let failures: FailureRecord[] = [];
@@ -254,12 +257,25 @@ export function createCircuitBreaker(
   let lastSuccessTime: number | null = null;
   let successCount = 0;
   let halfOpenSuccesses = 0;
+  let halfOpenCalls = 0;
+  /** When the last test request was let through. Each one gets `resetTimeout` to settle. */
+  let lastTestAt = 0;
+  /** Goes up with each state change and each new set of test requests. A call that began in an earlier period decides nothing, apart from a test that succeeds late. */
+  let period = 0;
+  /** The period in which the circuit became half-open. */
+  let halfOpenSince = 0;
+
+  function startHalfOpen(): void {
+    period++;
+    halfOpenSuccesses = 0;
+    halfOpenCalls = 0;
+  }
 
   /**
    * Clean up old failures outside the time window.
    */
   function cleanupFailures(): void {
-    const now = clock.now();
+    const now = readTime();
     failures = failures.filter(
       (f) => now - f.timestamp < effectiveConfig.windowSize
     );
@@ -272,41 +288,42 @@ export function createCircuitBreaker(
     if (state !== newState) {
       const oldState = state;
       state = newState;
+      period++;
       if (newState === "HALF_OPEN") {
-        halfOpenSuccesses = 0;
+        startHalfOpen();
+        halfOpenSince = period;
       }
-      effectiveConfig.onStateChange?.(oldState, newState, name);
+
+      try {
+        effectiveConfig.onStateChange?.(oldState, newState, name);
+      } catch {
+        // The caller gets what its operation did, whatever the handler does.
+      }
     }
   }
 
   /**
    * Check if we should transition from OPEN to HALF_OPEN.
    */
-  function checkOpenToHalfOpen(): boolean {
-    if (state !== "OPEN" || lastFailureTime === null) {
-      return false;
-    }
-    const now = clock.now();
-    if (now - lastFailureTime >= effectiveConfig.resetTimeout) {
+  function checkOpenToHalfOpen(now = readTime()): void {
+    if (state === "OPEN" && lastFailureTime !== null && now - lastFailureTime >= effectiveConfig.resetTimeout) {
       transitionTo("HALF_OPEN");
-      return true;
     }
-    return false;
   }
 
   /**
    * Record a successful operation.
    */
   function handleSuccess(): void {
-    lastSuccessTime = clock.now();
+    lastSuccessTime = readTime();
     successCount++;
 
     if (state === "HALF_OPEN") {
       halfOpenSuccesses++;
       if (halfOpenSuccesses >= effectiveConfig.halfOpenMax) {
         // All test requests succeeded, close the circuit
-        transitionTo("CLOSED");
         failures = [];
+        transitionTo("CLOSED");
       }
     }
   }
@@ -315,7 +332,7 @@ export function createCircuitBreaker(
    * Record a failed operation.
    */
   function handleFailure(error: unknown): void {
-    const now = clock.now();
+    const now = readTime();
     lastFailureTime = now;
 
     // Clean up old failures first
@@ -340,23 +357,55 @@ export function createCircuitBreaker(
    * Returns the remaining wait time if blocked, or 0 if allowed.
    */
   function canExecute(): number {
+    // Read once, or the time could run out between the two looks at it.
+    const now = readTime();
+
+    // First, as `onStateChange` can change the state again.
+    checkOpenToHalfOpen(now);
+
     if (state === "CLOSED") {
       return 0;
     }
 
     if (state === "OPEN") {
-      // Check if we should transition to HALF_OPEN
-      if (checkOpenToHalfOpen()) {
-        return 0; // Now in HALF_OPEN, allow execution
-      }
-      // Still OPEN, calculate remaining wait time
-      const now = clock.now();
-      const elapsed = lastFailureTime ? now - lastFailureTime : 0;
+      const elapsed = lastFailureTime === null ? 0 : now - lastFailureTime;
+
       return Math.max(0, effectiveConfig.resetTimeout - elapsed);
     }
 
     // HALF_OPEN - allow limited test requests
+    const waitTime = effectiveConfig.resetTimeout - (readTime() - lastTestAt);
+
+    // Test requests that never settle must not block the circuit for good, nor reopen it much later
+    if (halfOpenCalls > halfOpenSuccesses && waitTime <= 0) {
+      startHalfOpen();
+    }
+
+    if (halfOpenCalls >= effectiveConfig.halfOpenMax) {
+      return waitTime;
+    }
+
+    halfOpenCalls++;
+    lastTestAt = readTime();
+
     return 0;
+  }
+
+  /** Record how a call that began in `startedIn` went. */
+  function settle(startedIn: number, outcome: { ok: true } | { ok: false; error: unknown }): void {
+    // A slow service has recovered too, so a test of an earlier set still counts when it succeeds.
+    const isLateTest = outcome.ok && state === "HALF_OPEN" && startedIn >= halfOpenSince;
+
+    if (startedIn === period || isLateTest) {
+      if (outcome.ok) {
+        handleSuccess();
+      } else {
+        handleFailure(outcome.error);
+      }
+    } else if (outcome.ok) {
+      lastSuccessTime = readTime();
+      successCount++;
+    }
   }
 
   return {
@@ -373,12 +422,13 @@ export function createCircuitBreaker(
         });
       }
 
+      const startedIn = period;
       try {
         const result = await operation();
-        handleSuccess();
+        settle(startedIn, { ok: true });
         return result;
       } catch (error) {
-        handleFailure(error);
+        settle(startedIn, { ok: false, error });
         throw error;
       }
     },
@@ -398,16 +448,13 @@ export function createCircuitBreaker(
         );
       }
 
+      const startedIn = period;
       try {
         const result = await operation();
-        if (result.ok) {
-          handleSuccess();
-        } else {
-          handleFailure(result.error);
-        }
+        settle(startedIn, result);
         return result;
       } catch (error) {
-        handleFailure(error);
+        settle(startedIn, { ok: false, error });
         throw error;
       }
     },
@@ -422,8 +469,10 @@ export function createCircuitBreaker(
 
     getStats(): CircuitBreakerStats {
       cleanupFailures();
+      checkOpenToHalfOpen();
+
       return {
-        state: this.getState(),
+        state,
         failureCount: failures.length,
         successCount,
         lastFailureTime,
@@ -433,13 +482,16 @@ export function createCircuitBreaker(
     },
 
     reset(): void {
-      transitionTo("CLOSED");
+      // Also when it is closed already: calls still on their way say nothing about what comes after.
+      period++;
+      // First, as `onStateChange` can start calls that fail.
       failures = [];
       halfOpenSuccesses = 0;
+      transitionTo("CLOSED");
     },
 
     forceOpen(): void {
-      lastFailureTime = clock.now();
+      lastFailureTime = readTime();
       transitionTo("OPEN");
     },
 

@@ -112,7 +112,7 @@ jobs:
       - run: corepack prepare pnpm@10.28.1 --activate
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec turbo build --filter='./packages/*'
-      - run: docker compose up -d --wait
+      - run: pnpm test:db
       - run: pnpm test:recovery
       - uses: actions/upload-artifact@v4
         if: always()

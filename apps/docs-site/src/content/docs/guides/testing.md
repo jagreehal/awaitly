@@ -526,6 +526,71 @@ expected false to be true
 
 The search finds the paths. It cannot tell you a rule is missing, so start from what must never happen: charged twice, charged without an order, a hold never released.
 
+#### Two workers and crashes
+
+`exploreWorkflow` also gives you two helpers for bugs that need more than one run of your workflow: two requests at once, or a process that dies halfway. They work with plain `run()`, `createWorkflow` and `durable.run`.
+
+**`shared(value)`** wraps state that several workflows use. Each call to one of its async methods waits its turn, so the search tries every order two workers can read and write in:
+
+```typescript
+import { ok, run } from 'awaitly';
+import { exploreWorkflow } from 'awaitly/testing';
+
+await exploreWorkflow(
+  () => ({ charge: { charged: ok('c1') } }),
+  async ({ deps, clock, onEvent, shared }) => {
+    let left = 1;
+    const stock = shared({
+      async read() { return left; },
+      async write(n: number) { left = n; },
+    });
+
+    const sell = () =>
+      run(deps, async (steps, { step }) => {
+        const n = await step('read', async () => ok(await stock.read()));
+        if (n === 0) return 'sold out';
+        await step('write', async () => ok(await stock.write(n - 1)));
+        return steps.charge();
+      }, { clock, onEvent });
+
+    return Promise.all([sell(), sell()]);
+  },
+  { check: ({ calls }) => expect(calls).toHaveLength(1) }
+);
+```
+
+It fails with the order that sells one item twice: both workers read before either writes. Make the read and write one call, as a single SQL `UPDATE ... WHERE left > 0` is, and it passes.
+
+**`crashable(fn)`** runs `fn` as a process that can crash once, wherever it waits for `deps`, `clock` or a `shared` call, and then starts again from the top. It does not crash during other I/O, because how long that takes differs from run to run, so the path could not be repeated:
+
+```typescript
+await exploreWorkflow(
+  () => ({ charge: { charged: ok('c1') }, email: { sent: ok('e1') } }),
+  ({ deps, clock, onEvent, crashable }) =>
+    crashable(() =>
+      run(deps, async (steps) => {
+        await steps.charge('order-1');
+        return steps.email();
+      }, { clock, onEvent })
+    ),
+  {
+    // run() starts again from the top, so every charge needs the same idempotency key.
+    check({ calls }) {
+      const keys = calls.filter((c) => c.dep === 'charge').map((c) => c.args[0]);
+      expect(new Set(keys).size).toBe(1);
+    },
+  }
+);
+// Paths include: charge charged → crash → charge charged → email sent
+```
+
+- **Wrap whatever outlives the process in `shared`**, such as the store you pass to `durable.run`. Create it outside `crashable`. After a crash, nothing the old process does reaches `deps`, `clock` or anything `shared`.
+- **Two processes each wrap the store.** `durable.run` stops one process from running an id twice at the same time. To test two, create the store once and pass each worker its own `shared(store)`.
+- **A last `shared` call can crash too.** When a process ends with one, the search also tries a crash after that call is done, so the process does it again.
+- **A call lost in a crash has `outcome: undefined`.** It may or may not have happened, so treat a charge like that as one that could have gone through.
+- **Nothing else happens during a `shared` call.** The search waits for the method to finish, so it can do real I/O. It can't wait for `deps`, `clock` or something another worker does, because those wait for it. Methods must return a promise. Other methods are a type error. Change state through the methods: `shared` hands out an object inside the value as it is, so a crashed process could still write to it.
+- **Keep each worker short.** Two workers with four shared calls each already have 70 orders, before outcomes and crashes.
+
 #### Check what the paths covered
 
 `awaitly-analyze` draws the same workflow as a state machine. Count the runs against it to find the transitions no path took:

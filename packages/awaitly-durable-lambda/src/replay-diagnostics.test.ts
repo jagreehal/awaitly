@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ok } from "awaitly";
-import { explainReplayViolation, replayDiagnostics, withDurableExecution, type ReplayDiagnostic } from "./index";
+import { explainReplayViolation, replayDiagnostics, withDurableExecution } from './index';
+import type { ReplayDiagnostic } from './index';
 import { LocalDurableTestRunner, WaitingOperationStatus } from "./testing";
 
 beforeAll(() => LocalDurableTestRunner.setupTestEnvironment({ skipTime: true }));
+
 afterAll(() => LocalDurableTestRunner.teardownTestEnvironment());
 
 describe("explainReplayViolation", () => {
@@ -32,6 +34,7 @@ describe("explainReplayViolation", () => {
     const diagnostic = explainReplayViolation(
       new Error('Operation type mismatch for step "2". Expected type "STEP", but got "WAIT".')
     );
+
     expect(diagnostic?.explanation).toContain("Compute it inside context.step(...)");
     expect(diagnostic?.explanation).toContain("published version or alias");
   });
@@ -44,8 +47,9 @@ describe("explainReplayViolation", () => {
 
 describe("replayDiagnostics", () => {
   it("explains a replay violation that fails an execution, leaving the native error as is", async () => {
-    const logged: ReplayDiagnostic[] = [];
+    const logged: Array<ReplayDiagnostic> = [];
     let invocation = 0;
+
     const handler = withDurableExecution(
       async (_event: unknown, context) => {
         invocation += 1;
@@ -53,6 +57,7 @@ describe("replayDiagnostics", () => {
         await context.step(invocation === 1 ? "first" : "second", async () => ok(1));
         // Suspends until the callback arrives, so the next invocation replays.
         await context.waitForCallback("approve", async () => {}, { timeout: { hours: 1 } });
+
         return "done";
       },
       { plugins: [replayDiagnostics({ log: (d) => logged.push(d) })] }

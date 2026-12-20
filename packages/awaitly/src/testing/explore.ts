@@ -5,15 +5,22 @@
  * own, one pending call settles with one of its declared outcomes, or a timer
  * that could be next fires. The search re-runs the workflow until each such choice has
  * been taken, so the workflow itself decides which paths exist.
+ *
+ * State that several workflows use waits its turn the same way, and a process
+ * can crash and start again wherever it waits.
  */
 
 import { scheduler } from "node:timers/promises";
 import type { Clock } from "../clock";
 import type { Err, Ok, Result, WorkflowEvent } from "../core";
+import { holdCalls, shareWith } from "./explore-calls";
+import type { HeldCalls, Share } from "./explore-calls";
 import { holdClock } from "./explore-clock";
-import type { ClockOptions, Fitting, Held, HeldClock, Move } from "./explore-clock";
+import type { ClockOptions, Fitting } from "./explore-clock";
 import { printed } from "./explore-print";
-import { delayReplays, nextScript, pathOf, replay, written } from "./explore-search";
+import { crashableClock, hasCrashed, holdProcesses, isAtOnce, unlessCrashed } from "./explore-process";
+import type { Crashable } from "./explore-process";
+import { delayReplays, nextScript, pathOf, replay } from "./explore-search";
 import type { Choice, Facts, Replay } from "./explore-search";
 import type { ThrowOutcome } from "./index";
 
@@ -33,16 +40,30 @@ export type ExploredDeps<O extends DepOutcomes> = {
   ) => Promise<Extract<O[K][keyof O[K]], Ok<unknown> | Err<unknown>>>;
 };
 
-/** A dep call the workflow made. `outcome` is undefined when the run ended first. */
+/** A dep call the workflow made. `outcome` is undefined when the run ended or its process crashed first. */
 export type ExploredCall<O extends DepOutcomes> = {
   [K in keyof O]: { dep: K; args: Array<unknown>; outcome: keyof O[K] | undefined };
 }[keyof O];
 
-/** Pass all three to the workflow's run config. */
+/** Pass `deps`, `clock` and `onEvent` to the workflow's run config. */
 export interface ExploreContext<O extends DepOutcomes> {
   deps: ExploredDeps<O>;
   clock: Clock;
   onEvent: (event: WorkflowEvent<unknown, unknown>) => void;
+  /**
+   * Wrap state that several workflows use, or that outlives a crash, such as a store.
+   * Each call to one of its async methods waits its turn, so other workflows can get in between calls.
+   * The search waits for the method to finish, so it can do real I/O, but not wait for a dep, `clock` or another worker.
+   * An object inside `value` is handed out as it is, so change state through the methods.
+   * Two workers that use one wrapped store are one process to `durable.run`, which does not run an id twice at a time.
+   * For two processes, wrap the same store once in each.
+   */
+  shared: Share;
+  /**
+   * Run a process that can crash once, wherever it waits or after a last `shared` call, and then starts again.
+   * Calls it was waiting on are lost: their `outcome` stays undefined.
+   */
+  crashable: Crashable;
 }
 
 export interface ExploredRun<O extends DepOutcomes, R> {
@@ -97,55 +118,35 @@ function declare(outcomes: () => DepOutcomes): Declared {
 /** Deps whose calls stay pending until one of their outcomes is taken. Each call gets fresh outcomes. */
 function holdDeps(
   declared: Declared,
-  called: HeldClock["called"],
+  { hold }: HeldCalls,
   onCall: (call: ExploredCall<DepOutcomes>) => void
-): Held<ExploredDeps<DepOutcomes>> {
-  const pending = new Set<() => Array<Move>>();
-  const counts = new Map<string, number>();
+): ExploredDeps<DepOutcomes> {
+  const depOf = (dep: string, outcomes: () => Named) => (...args: Array<unknown>) =>
+    unlessCrashed(async () => {
+      const call: ExploredCall<DepOutcomes> = { dep, args, outcome: undefined };
 
-  const hold = (dep: string, outcomes: () => Named) => async (...args: Array<unknown>) => {
-    const call: ExploredCall<DepOutcomes> = { dep, args, outcome: undefined };
-    const count = (counts.get(dep) ?? 0) + 1;
-    counts.set(dep, count);
+      const settled = hold(dep, () =>
+        outcomes().map(([name, value]) => ({
+          label: name,
+          settle() {
+            call.outcome = name;
 
-    const outcome = await new Promise<DepOutcome>((resolve) => {
-      const settling = called();
-      let named: Named | undefined;
+            return value;
+          },
+        }))
+      );
 
-      const movesOf = () => {
-        // Built when the search asks, not here: an error thrown here would reach the workflow as the dep's own.
-        named ??= outcomes();
-        const settle = settling();
-
-        return settle
-          ? named.map(([name, value]) => ({
-              label: `${written(dep)} ${written(name)}`,
-              id: `${written(dep)} (call ${count}) ${written(name)}`,
-              take() {
-                settle();
-                call.outcome = name;
-                pending.delete(movesOf);
-                resolve(value);
-              },
-            }))
-          : [];
-      };
-
-      pending.add(movesOf);
       onCall(call);
+      const outcome = await settled;
+
+      if ("ok" in outcome) {
+        return outcome;
+      }
+
+      throw outcome.error;
     });
 
-    if ("ok" in outcome) {
-      return outcome;
-    }
-
-    throw outcome.error;
-  };
-
-  return {
-    value: Object.fromEntries([...declared].map(([dep, outcomes]) => [dep, hold(dep, outcomes)])),
-    moves: () => [...pending].flatMap((movesOf) => movesOf()),
-  };
+  return Object.fromEntries([...declared].map(([dep, outcomes]) => [dep, depOf(dep, outcomes)]));
 }
 
 /** A macrotask later, everything the workflow could do on its own is done. */
@@ -194,8 +195,16 @@ async function runOnce<R>({ declared, run }: Subject<R>, { choose, pickDelay, ac
       }
     };
 
+  /** A `shared` method that waits for a dep or a timer would wait for ever: those move only once it is done. */
+  const mustBeFree = keep((waitsFor: string) => {
+    if (isAtOnce()) {
+      throw new Error(`exploreWorkflow: a method passed to shared() waits for ${waitsFor}. Call it outside the method.`);
+    }
+  });
+
   const clock = holdClock({
     onSleep({ min, max }) {
+      mustBeFree("a timer");
       saw("started timers", new Map([["range", `${min}–${max} ms`]]));
       wake?.();
     },
@@ -204,13 +213,25 @@ async function runOnce<R>({ declared, run }: Subject<R>, { choose, pickDelay, ac
     acts,
   });
 
-  const deps = holdDeps(declared, clock.called, (call) => {
-    calls.push(call);
-    saw(`called "${call.dep}"`, printed(call.args));
+  const held = holdCalls(clock.called);
+  const processes = holdProcesses(() => wake?.());
+
+  const sawCall = (name: string, args: Array<unknown>) => {
+    saw(`called "${name}"`, printed(args));
     wake?.();
+  };
+
+  const deps = holdDeps(declared, held, (call) => {
+    mustBeFree(`"${call.dep}"`);
+    calls.push(call);
+    sawCall(call.dep, call.args);
   });
 
   const onEvent = (event: WorkflowEvent<unknown, unknown>) => {
+    if (hasCrashed()) {
+      return;
+    }
+
     events.push(event);
 
     if (event.type === "step_start") {
@@ -218,7 +239,13 @@ async function runOnce<R>({ declared, run }: Subject<R>, { choose, pickDelay, ac
     }
   };
 
-  const running = Promise.resolve(run({ deps: deps.value, clock: clock.value, onEvent }));
+  const running = Promise.resolve(run({
+    deps,
+    clock: crashableClock(clock.value),
+    onEvent,
+    shared: shareWith(held, sawCall),
+    crashable: processes.value,
+  }));
 
   const ended = running.then(() => true, () => true);
 
@@ -230,10 +257,25 @@ async function runOnce<R>({ declared, run }: Subject<R>, { choose, pickDelay, ac
   );
 
   while (!(await Promise.race([ended, quiet()]))) {
-    const moves = [...deps.moves(), ...clock.moves()];
+    // What crashed has unwound by now.
+    if (processes.restart()) {
+      continue;
+    }
 
-    if (moves.length > 0) {
-      choose(moves).take();
+    const ending = processes.ending();
+
+    if (ending) {
+      await choose(ending).take();
+      continue;
+    }
+
+    const moves = [...held.moves(), ...clock.moves()];
+    const crashes = processes.moves();
+
+    // With nothing else to do, a crash is only a move when that could go on for ever. Real I/O takes another time in
+    // each run, so a crash during it could not be replayed.
+    if (moves.length > 0 || (crashes.length > 0 && clock.isEndless())) {
+      await choose([...moves, ...crashes]).take();
     } else {
       // Waiting on something outside the deps and clock, such as real I/O.
       await Promise.race([ended, new Promise<void>((resolve) => { wake = resolve; })]);

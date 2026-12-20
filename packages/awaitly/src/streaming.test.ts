@@ -279,6 +279,35 @@ describe("createBackpressureController", () => {
     expect(controller.state).toBe("flowing");
     expect(controller.bufferedCount).toBe(0);
   });
+
+  it("lets waiting writers go when onStateChange throws", async () => {
+    const controller = createBackpressureController({
+      highWaterMark: 1,
+      onStateChange(state) {
+        if (state === "flowing") {
+          throw new Error("listener failed");
+        }
+      },
+    });
+
+    controller.increment();
+    const drained = controller.waitForDrain();
+
+    expect(() => { controller.decrement(); }).toThrow("listener failed");
+    await expect(drained).resolves.toBeUndefined();
+  });
+
+  it("reset lets waiting writers go", async () => {
+    const controller = createBackpressureController({ highWaterMark: 1 });
+    controller.increment();
+    let drained = false;
+    void controller.waitForDrain().then(() => { drained = true; });
+
+    controller.reset();
+    await Promise.resolve();
+
+    expect(drained).toBe(true);
+  });
 });
 
 // =============================================================================

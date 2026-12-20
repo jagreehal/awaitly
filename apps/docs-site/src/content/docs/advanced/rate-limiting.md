@@ -15,7 +15,7 @@ import { createRateLimiter, rateLimiterPresets } from 'awaitly';
 // Custom config
 const rateLimiter = createRateLimiter('api-calls', {
   maxPerSecond: 10,        // Maximum operations per second
-  burstCapacity: 20,       // Allow brief spikes (default: maxPerSecond * 2)
+  burstCapacity: 20,       // Allow brief spikes (default: maxPerSecond * 2, at least 1)
   strategy: 'wait',        // 'wait' (default) or 'reject'
 });
 
@@ -97,6 +97,8 @@ await limiter.execute(() => batchOperation(), 10);
 // Heavy export costs 50 tokens
 await limiter.execute(() => exportData(), 50);
 ```
+
+Use whole numbers for costs. Fractions add up as JavaScript numbers do, where `0.1 + 0.2` is a little more than `0.3`.
 
 ## Combined limiter
 
@@ -202,7 +204,7 @@ const result = await workflow.run(async ({ step }) => {
 ```typescript
 {
   maxPerSecond: number;      // Operations per second (required)
-  burstCapacity?: number;    // Max burst (default: maxPerSecond * 2)
+  burstCapacity?: number;    // Max burst (default: maxPerSecond * 2, at least 1)
   strategy?: 'wait' | 'reject';
 }
 ```

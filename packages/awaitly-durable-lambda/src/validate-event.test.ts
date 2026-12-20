@@ -2,12 +2,14 @@ import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from "vitest"
 import type { StandardSchemaV1 as SpecSchema } from "@standard-schema/spec";
 import { z } from "zod";
 import { ok } from "awaitly";
-import { withDurableExecution, type HandlerEvent } from "./index";
+import { withDurableExecution } from './index';
+import type { HandlerEvent } from './index';
 import { LocalDurableTestRunner } from "./testing";
 import type { StandardSchemaV1 } from "./validate-event";
 import { validateEvent } from "./validate-event";
 
 beforeAll(() => LocalDurableTestRunner.setupTestEnvironment({ skipTime: true }));
+
 afterAll(() => LocalDurableTestRunner.teardownTestEnvironment());
 
 describe("validateEvent with real Standard Schema libraries", () => {
@@ -16,6 +18,7 @@ describe("validateEvent with real Standard Schema libraries", () => {
   });
 
   const Order = z.object({ orderId: z.string().min(1), amount: z.coerce.number().positive() });
+
   const order = withDurableExecution(
     validateEvent(Order, async (event, context) => context.step("double", async () => ok(event.amount * 2)))
   );
@@ -26,6 +29,7 @@ describe("validateEvent with real Standard Schema libraries", () => {
     const execution = await new LocalDurableTestRunner({ handlerFunction: order }).run({
       payload: { orderId: "o1", amount: "21" },
     });
+
     expect(execution.getResult()).toEqual({ ok: true, value: 42 });
   });
 

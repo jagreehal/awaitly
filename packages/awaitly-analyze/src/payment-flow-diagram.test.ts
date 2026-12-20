@@ -14,17 +14,17 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { describe, it, expect, beforeEach, beforeAll } from "vitest";
-import mermaid from "mermaid";
+import { initialize, parse } from "mermaid";
 import { analyzeWorkflowSource, resetIdCounter } from "./static-analyzer";
 import { renderStaticMermaid, renderEnhancedMermaid } from "./output/mermaid";
 
 beforeAll(() => {
-  mermaid.initialize({ startOnLoad: false, securityLevel: "loose" });
+  initialize({ startOnLoad: false, securityLevel: "loose" });
 });
 
 /** Validate generated Mermaid with the mermaid lib; throws if invalid. */
 async function validateMermaid(diagram: string): Promise<void> {
-  const result = await mermaid.parse(diagram);
+  const result = await parse(diagram);
   if (!result) throw new Error("Mermaid parse returned false");
 }
 

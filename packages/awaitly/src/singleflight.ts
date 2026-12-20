@@ -21,7 +21,7 @@
  * ```
  */
 
-import { type Result, type AsyncResult } from "./core";
+import type { Result, AsyncResult } from './core';
 
 // =============================================================================
 // Types
@@ -30,7 +30,7 @@ import { type Result, type AsyncResult } from "./core";
 /**
  * Options for the singleflight wrapper.
  */
-export type SingleflightOptions<Args extends unknown[]> = {
+export type SingleflightOptions<Args extends Array<unknown>> = {
   /**
    * Extract cache key from arguments.
    * Calls with the same key will share one in-flight request.
@@ -112,7 +112,7 @@ interface CacheEntry<T, E> {
  * const user3 = await fetchUserCached('1');  // Fetches again
  * ```
  */
-export function singleflight<Args extends unknown[], T, E>(
+export function singleflight<Args extends Array<unknown>, T, E>(
   operation: (...args: Args) => AsyncResult<T, E>,
   options: SingleflightOptions<Args>
 ): (...args: Args) => AsyncResult<T, E> {
@@ -128,9 +128,11 @@ export function singleflight<Args extends unknown[], T, E>(
     // Check TTL cache first (if enabled)
     if (cache) {
       const cached = cache.get(key);
+
       if (cached && cached.expiresAt > Date.now()) {
         return cached.result;
       }
+
       // Expired - remove from cache
       if (cached) {
         cache.delete(key);
@@ -139,6 +141,7 @@ export function singleflight<Args extends unknown[], T, E>(
 
     // Check for existing in-flight request
     const existing = inflight.get(key);
+
     if (existing) {
       return existing;
     }
@@ -149,19 +152,33 @@ export function singleflight<Args extends unknown[], T, E>(
       .then((result) => {
         // Cache successful results if TTL is set
         if (cache && options.ttl && result.ok) {
+          // All are kept for as long, so the oldest are the first to expire.
+          for (const [oldKey, { expiresAt }] of cache) {
+            if (expiresAt > Date.now()) {
+              break;
+            }
+
+            cache.delete(oldKey);
+          }
+
+          cache.delete(key);
           cache.set(key, {
             result,
             expiresAt: Date.now() + options.ttl,
           });
         }
+
         return result;
       })
       .finally(() => {
-        // Always remove from in-flight tracking, success or failure
-        inflight.delete(key);
+        // While `operation` starts, it can call this with the same key, and that call ends on its own.
+        if (inflight.get(key) === promise) {
+          inflight.delete(key);
+        }
       });
 
     inflight.set(key, promise);
+
     return promise;
   };
 }
@@ -224,6 +241,7 @@ export function createSingleflightGroup<T, E = unknown>(): {
     ): AsyncResult<T, E> => {
       // Return existing in-flight promise if present
       const existing = inflight.get(key);
+
       if (existing) {
         return existing;
       }
@@ -233,10 +251,14 @@ export function createSingleflightGroup<T, E = unknown>(): {
       const promise = operation()
         .then((result) => result)
         .finally(() => {
-          inflight.delete(key);
+          // After clear(), the key can belong to a newer request.
+          if (inflight.get(key) === promise) {
+            inflight.delete(key);
+          }
         });
 
       inflight.set(key, promise);
+
       return promise;
     },
 

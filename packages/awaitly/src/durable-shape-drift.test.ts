@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ok, type AsyncResult } from "./core";
 import { durable, WorkflowShapeDriftError, type SnapshotStore } from "./durable";
+import { followStepOrder } from "./durable/step-order";
 import type { WorkflowSnapshot } from "./persistence";
 
 /**
@@ -35,6 +36,19 @@ function createTestStore(): SnapshotStore {
 
 const a = async (): AsyncResult<string, never> => ok("A");
 const b = async (): AsyncResult<string, never> => ok("B");
+const getUser = async (id: string): AsyncResult<string, never> => ok(`user:${id}`);
+
+/** A dep that answers after `ms`. */
+const later = (value: string, ms: number) => () => new Promise<ReturnType<typeof ok<string>>>((resolve) => { setTimeout(() => { resolve(ok(value)); }, ms); });
+
+/** The order as a run sees it that resumes from a checkpoint with these steps. */
+const resumedFrom = (keys: ReadonlyArray<string>, { stepOrder, stepArgs, stepOrderVaries }: ReturnType<ReturnType<typeof followStepOrder>["record"]>) =>
+  followStepOrder({
+    formatVersion: 1,
+    steps: Object.fromEntries(keys.map((key) => [key, { ok: true, value: key }])),
+    metadata: { stepOrder, stepArgs, stepOrderVaries: stepOrderVaries === true },
+    execution: { status: "running", lastUpdated: "" },
+  });
 
 describe("durable: workflow shape drift", () => {
   it("records the executed step order in a surviving snapshot", async () => {
@@ -99,17 +113,14 @@ describe("durable: workflow shape drift", () => {
     const seen: string[] = [];
 
     // `a` and `b` return distinguishable values so a mis-replay is observable.
-    const trackedA = async (): AsyncResult<string, never> => ok("A");
-    const trackedB = async (): AsyncResult<string, never> => ok("B");
-
-    await durable.run({ a: trackedA, b: trackedB }, async ({ step, deps }) => {
+    await durable.run({ a, b }, async ({ step, deps }) => {
       await step("a", () => deps.a());
       await step("b", () => deps.b());
       throw new Error("stop");
     }, { id: "wf-4", store });
 
     // Reordered: `b` now occupies position 1, where the checkpoint holds `a`.
-    const result = await durable.run({ a: trackedA, b: trackedB }, async ({ step, deps }) => {
+    const result = await durable.run({ a, b }, async ({ step, deps }) => {
       const first = await step("b", () => deps.b());
       seen.push(first);            // must never run
       const second = await step("a", () => deps.a());
@@ -166,13 +177,101 @@ describe("durable: workflow shape drift", () => {
     expect(JSON.stringify(await store.load("wf-6"))).toBe(before);
   });
 
-  // Regression: bound-step keys are position-derived, so two calls to the same
-  // dep produce `getUser`, `getUser#2` regardless of their arguments. Swapping
-  // them left the key sequence identical, and the resume silently handed one
-  // argument's checkpoint to the other call.
-  describe("repeated calls to the same dependency", () => {
-    const getUser = async (id: string): AsyncResult<string, never> => ok(`user:${id}`);
+  it("resumes parallel chains, whatever order their steps started in", async () => {
+    const store = createTestStore();
+    let isDown = true;
 
+    const go = () => durable.run({}, async ({ step }) => {
+      await Promise.all([
+        (async () => { await step("a1", later("a1", 15)); await step("a2", later("a2", 1)); })(),
+        (async () => { await step("b1", later("b1", 1)); await step("b2", later("b2", 1)); })(),
+      ]);
+
+      if (isDown) {
+        throw new Error("down");
+      }
+
+      return step("end", () => ok("end"));
+    }, { id: "chains", store });
+
+    await go();
+    expect((await store.load("chains"))?.metadata?.stepOrder).toEqual(["a1", "b1", "b2", "a2"]);
+    isDown = false;
+    expect(await go()).toEqual(ok("end"));
+  });
+
+  it("resumes when a step that failed before succeeds, and its fallback is not needed", async () => {
+    const store = createTestStore();
+    let isDown = true;
+
+    const primary = async (): AsyncResult<string, never> => {
+      if (isDown) {
+        throw new Error("down");
+      }
+
+      return ok("primary");
+    };
+
+    const go = () => durable.run({ primary }, async ({ step, deps }) => {
+      const value = await step("primary", () => deps.primary()).catch(() => step("fallback", () => ok("fallback")));
+      await step("save", () => ok(value));
+
+      if (isDown) {
+        throw new Error("down");
+      }
+
+      return value;
+    }, { id: "fallback", store });
+
+    await go();
+    isDown = false;
+    expect(await go()).toEqual(ok("primary"));
+  });
+
+  it("lets a step that failed run again with other arguments", () => {
+    const steps = { email: { ok: true, value: "sent" } } as const;
+    const metadata = { stepOrder: ["email", "charge"], stepArgs: ["a", "b"] };
+    const order = followStepOrder({ formatVersion: 1, steps, metadata, execution: { status: "running", lastUpdated: "" } });
+
+    expect(order.check("email", "a")).toBeUndefined();
+    expect(order.check("charge", "c")).toBeUndefined();
+  });
+
+  describe("saved step order", () => {
+    it("has the arguments a step succeeded with, not those it failed with", () => {
+      const retry = resumedFrom(["email"], { stepOrder: ["email", "charge"], stepArgs: ["a", "b"] });
+      retry.check("email", "a");
+      retry.settled("email");
+      retry.check("charge", "c");
+      const next = resumedFrom(["email", "charge"], retry.record());
+
+      expect(next.check("email", "a")).toBeUndefined();
+      expect(next.check("charge", "c")).toBeUndefined();
+      expect(next.check("charge", "b")).toBeDefined();
+    });
+
+    it("stays free to change after parallel steps", () => {
+      const first = followStepOrder(null);
+      first.check("a", null);
+      first.check("b", null);
+      const next = resumedFrom(["a", "b"], first.record());
+
+      expect(next.check("b", null)).toBeUndefined();
+    });
+
+    it("keeps the steps that a shorter run did not reach", () => {
+      const order = { stepOrder: ["a", "b"], stepArgs: ["1", "2"] };
+      const short = resumedFrom(["a", "b"], order);
+      short.check("a", "1");
+
+      expect(short.record()).toEqual(order);
+    });
+  });
+
+  // Bound-step keys are position-derived, so two calls to the same dep produce
+  // `getUser`, `getUser#2` regardless of their arguments, and the arguments tell
+  // them apart.
+  describe("repeated calls to the same dependency", () => {
     it("rejects a resume where the arguments moved but the keys did not", async () => {
       const store = createTestStore();
 

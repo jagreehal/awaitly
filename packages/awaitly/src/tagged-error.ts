@@ -103,6 +103,9 @@ export interface TaggedErrorBase extends Error {
  */
 const TAGGED_ERROR_BRAND: unique symbol = /* @__PURE__ */ Symbol.for("awaitly.TaggedError");
 
+/** With symbols and a `__proto__`, as a spread would have. */
+const ownFields = ({ ...fields }: TaggedErrorBase) => fields;
+
 /**
  * Internal base class for instanceof checks.
  * All TaggedError-created classes extend this.
@@ -129,9 +132,9 @@ class InternalTaggedErrorBase extends Error implements TaggedErrorBase {
    * `type`, and the deprecated `_tag` alias.
    */
   toJSON(): SerializedTaggedError {
-    const own = { ...this } as Record<string, unknown>;
-    delete own._tag;
-    delete own.name;
+    const own = ownFields(this);
+    Reflect.deleteProperty(own, "_tag");
+    Reflect.deleteProperty(own, "name");
 
     return { ...own, type: this.type, message: this.message };
   }
@@ -214,6 +217,33 @@ type DefinitelyHandledKeys<H> = {
   [K in keyof H]-?: undefined extends H[K] ? never : K;
 }[keyof H];
 
+/** Say what the error is (these cannot be forged), or are `Error`'s own, kept for logging and debugging. */
+const ERROR_KEYS = ["__proto__", "_tag", "type", "name", "message", "stack"];
+
+/** Set from the slug when there is one, and then read-only. */
+const SPINE_KEYS = ["code", "hint", "docsUrl"];
+
+/** The props that an instance takes over. `cause` is one: it is common for domain errors. */
+function ownProps<Props extends object>(props: Props, hasSlug: boolean): Partial<Props> {
+  const own = { ...props };
+
+  for (const key of hasSlug ? [...ERROR_KEYS, ...SPINE_KEYS] : ERROR_KEYS) {
+    Reflect.deleteProperty(own, key);
+  }
+
+  return own;
+}
+
+function defineSpine(error: Error, slug: AwaitlySlug, hint: string | undefined): void {
+  if (!hint) {
+    throw new TypeError(`TaggedError: 'hint' is required when 'slug' is set (slug: "${slug}")`);
+  }
+
+  for (const [key, value] of Object.entries({ code: slug, hint, docsUrl: slugDocsUrl(slug) })) {
+    Object.defineProperty(error, key, { value, enumerable: true, writable: false, configurable: false });
+  }
+}
+
 /**
  * Factory function to create tagged error classes.
  *
@@ -268,103 +298,35 @@ function TaggedError<Tag extends string, Props extends Record<string, unknown>>(
       super(message);
       this.name = tag;
 
-      // Spine fields: populate when factory was given a slug
       if (options?.slug !== undefined) {
-        if (!options.hint) {
-          throw new TypeError(
-            `TaggedError: 'hint' is required when 'slug' is set (slug: "${options.slug}")`
-          );
-        }
-        Object.defineProperty(this, "code", {
-          value: options.slug,
-          enumerable: true,
-          writable: false,
-          configurable: false,
-        });
-        Object.defineProperty(this, "hint", {
-          value: options.hint,
-          enumerable: true,
-          writable: false,
-          configurable: false,
-        });
-        Object.defineProperty(this, "docsUrl", {
-          value: slugDocsUrl(options.slug),
-          enumerable: true,
-          writable: false,
-          configurable: false,
-        });
+        defineSpine(this, options.slug, options.hint);
       }
 
       // Maintains proper prototype chain for instanceof checks
       Object.setPrototypeOf(this, new.target.prototype);
 
-      // Assign props to instance, stripping reserved keys:
-      // - type/_tag: discriminants for pattern matching (cannot be forged)
-      // - name, message, stack: Error internals (preserve for logging/debugging)
-      // - code, hint, docsUrl: spine fields stripped when slug is set, to prevent
-      //   Object.assign from clobbering the non-configurable/non-writable own props
-      // Note: 'cause' is allowed as a user prop (common for domain errors)
       if (props && typeof props === "object") {
-        let safeProps: Record<string, unknown>;
-        if (options?.slug !== undefined) {
-          const {
-            _tag: _,
-            type: _t,
-            name: _n,
-            message: _m,
-            stack: _s,
-            code: _c,
-            hint: _h,
-            docsUrl: _d,
-            ...rest
-          } = props;
-          safeProps = rest;
-        } else {
-          const {
-            _tag: _,
-            type: _t,
-            name: _n,
-            message: _m,
-            stack: _s,
-            ...rest
-          } = props;
-          safeProps = rest;
-        }
+        const own = ownProps(props, options?.slug !== undefined);
 
-        const hasUserCause = Object.prototype.hasOwnProperty.call(
-          safeProps,
-          "cause"
-        );
-        const userCause = hasUserCause
-          ? (safeProps as { cause?: unknown }).cause
-          : undefined;
-        if (hasUserCause) {
-          delete (safeProps as { cause?: unknown }).cause;
-        }
-
-        const hasOptionsCause = errorOptions?.cause !== undefined;
-        if (hasUserCause && hasOptionsCause) {
+        if (Object.hasOwn(own, "cause") && errorOptions?.cause !== undefined) {
           throw new TypeError(
             "TaggedError: cannot provide 'cause' in props when also setting ErrorOptions.cause"
           );
         }
 
-        Object.assign(this, safeProps);
+        Object.assign(this, own);
+      }
 
-        if (hasUserCause) {
-          (this as { cause?: unknown }).cause = userCause;
-        }
-        if (hasOptionsCause) {
-          (this as { cause?: unknown }).cause = errorOptions?.cause;
-        }
-      } else if (errorOptions?.cause !== undefined) {
-        (this as { cause?: unknown }).cause = errorOptions.cause;
+      if (errorOptions?.cause !== undefined) {
+        this.cause = errorOptions.cause;
       }
     }
   };
+
   if (options?.[WRAPS_THROWN]) {
     Object.defineProperty(TaggedClass.prototype, WRAPS_THROWN, { value: true });
   }
+
   return TaggedClass;
 }
 
@@ -423,8 +385,11 @@ namespace TaggedError {
     E extends TaggedErrorBase,
     H extends { [K in E["_tag"]]: (e: Extract<E, { _tag: K }>) => unknown },
   >(error: E, handlers: H): HandlersReturnType<H> {
+    // SAFETY: `_tag` is E's own tag; reading it off a generic only widens its type.
     const tag = error._tag as E["_tag"];
     const handler = handlers[tag];
+
+    // SAFETY: `handlers` maps each tag to the handler for the variant with that tag, and its return type is in the union.
     return handler(
       error as Extract<E, { _tag: typeof tag }>
     ) as HandlersReturnType<H>;
@@ -471,13 +436,20 @@ namespace TaggedError {
     handlers: H,
     otherwise: (e: Exclude<E, { _tag: DefinitelyHandledKeys<H> }>) => T
   ): HandlersReturnType<H> | T {
+    // SAFETY: `_tag` is E's own tag; reading it off a generic only widens its type.
     const tag = error._tag as E["_tag"];
     const handler = handlers[tag];
-    if (handler) {
+    // A tag can be the name of something every object has, such as "toString".
+    const none: Partial<H> = {};
+
+    if (handler && (Object.hasOwn(handlers, tag) || handler !== none[tag])) {
+      // SAFETY: `handlers` maps each tag to the handler for the variant with that tag, and its return type is in the union.
       return handler(
         error as Extract<E, { _tag: typeof tag }>
       ) as HandlersReturnType<H>;
     }
+
+    // SAFETY: a tag whose handler is certain to be a function was handled above.
     return otherwise(error as Exclude<E, { _tag: DefinitelyHandledKeys<H> }>);
   }
 }

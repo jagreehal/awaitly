@@ -19,11 +19,12 @@
  */
 
 import assert from "node:assert/strict";
-import type { SnapshotStore, WorkflowSnapshot } from "../persistence";
-import type { WorkflowLock } from "../durable";
+import { isWorkflowSnapshot } from "../persistence";
+import type { WorkflowSnapshot } from "../persistence";
+import type { DurableStore, WorkflowLock } from "../durable";
 
 /** The surface a contract case may use. */
-export type ContractStore = SnapshotStore & Partial<WorkflowLock>;
+export type ContractStore = DurableStore & Partial<WorkflowLock>;
 
 export interface DurableStoreContractCase {
   /** Test name, unique within the suite. */
@@ -50,6 +51,37 @@ function snapshot(step: string): WorkflowSnapshot {
   } as unknown as WorkflowSnapshot;
 }
 
+/** The lease on `id`, once an earlier one has run out. The server's clock decides when that is, and it can differ from this one. */
+async function leaseOn(store: ContractStore, id: string, ttlMs: number) {
+  let lease = await store.tryAcquire?.(id, { ttlMs });
+
+  for (let waited = 0; !lease && waited < 2000; waited += 20) {
+    await sleep(20);
+    lease = await store.tryAcquire?.(id, { ttlMs });
+  }
+
+  assert.ok(lease, "a lease that is free, or past its ttl, should be granted");
+
+  return { id, ownerToken: lease.ownerToken };
+}
+
+/** `writeUnderLease`, or undefined when the store does not have it, or says that it cannot do it. */
+async function leasedWriteOf(store: ContractStore) {
+  const write = store.writeUnderLease?.bind(store);
+
+  return (await write?.({ id: "", ownerToken: "" }, freshId("probe"), null)) === undefined ? undefined : write;
+}
+
+/** Load the snapshot that a case saved. */
+async function loadSnapshot(store: ContractStore, id: string): Promise<WorkflowSnapshot | null> {
+  const loaded = await store.load(id);
+  assert.ok(loaded === null || isWorkflowSnapshot(loaded), "a saved snapshot should load as a snapshot");
+
+  return loaded;
+}
+
+const stepsOf = async (store: ContractStore, id: string) => Object.keys((await loadSnapshot(store, id))?.steps ?? {});
+
 export const durableStoreContract: DurableStoreContractCase[] = [
   {
     name: "load returns null for an id that was never saved",
@@ -64,9 +96,18 @@ export const durableStoreContract: DurableStoreContractCase[] = [
     async run(store) {
       const id = freshId("roundtrip");
       await store.save(id, snapshot("first"));
-      const loaded = await store.load(id);
+      const loaded = await loadSnapshot(store, id);
       assert.ok(loaded, "expected a snapshot back");
       assert.deepEqual(Object.keys(loaded.steps ?? {}), ["first"]);
+    },
+  },
+  {
+    name: "a field that is undefined does not come back as null",
+    requires: "store",
+    async run(store) {
+      const id = freshId("undefined");
+      await store.save(id, { ...snapshot("first"), metadata: { note: undefined } });
+      assert.equal((await loadSnapshot(store, id))?.metadata?.note, undefined);
     },
   },
   {
@@ -115,6 +156,29 @@ export const durableStoreContract: DurableStoreContractCase[] = [
       }
 
       assert.equal((await store.list({ prefix, limit: 1 })).length, 1);
+    },
+  },
+  {
+    name: "list takes the prefix literally",
+    requires: "store",
+    async run(store) {
+      const base = freshId("literal");
+      await store.save(`${base}_%a`, snapshot("a"));
+      await store.save(`${base}-xa`, snapshot("a"));
+      await store.save(`${base}_%A`, snapshot("a"));
+
+      assert.deepEqual((await store.list({ prefix: `${base}_%a` })).map(({ id }) => id), [`${base}_%a`]);
+    },
+  },
+  {
+    name: "list says when a row was saved, whatever the time zone",
+    requires: "store",
+    async run(store) {
+      const id = freshId("saved-at");
+      await store.save(id, snapshot("a"));
+      const [row] = await store.list({ prefix: id });
+
+      assert.ok(Math.abs(Date.parse(row.updatedAt) - Date.now()) < 5 * 60_000, `${row.updatedAt} should be about now`);
     },
   },
 
@@ -170,10 +234,7 @@ export const durableStoreContract: DurableStoreContractCase[] = [
       const id = freshId("expiry");
       assert.ok(await store.tryAcquire!(id, { ttlMs: 50 }));
       await sleep(120);
-      assert.ok(
-        await store.tryAcquire!(id, { ttlMs: 30_000 }),
-        "a lease past its ttl must not strand the workflow"
-      );
+      await leaseOn(store, id, 30_000);
     },
   },
   {
@@ -218,6 +279,75 @@ export const durableStoreContract: DurableStoreContractCase[] = [
       assert.ok(await store.tryAcquire!(id, { ttlMs: 30_000 }));
       if (!store.renew) return;
       assert.equal(await store.renew(id, "not-the-owner", { ttlMs: 30_000 }), false);
+    },
+  },
+  {
+    name: "writeUnderLease saves and deletes for the owner",
+    requires: "lock",
+    async run(store) {
+      const write = await leasedWriteOf(store);
+
+      if (!write) {
+        return;
+      }
+
+      const lease = await leaseOn(store, freshId("write"), 30_000);
+      const row = freshId("write-row");
+
+      assert.equal(await write(lease, row, snapshot("one")), true);
+      assert.equal(await write(lease, row, snapshot("two")), true);
+      assert.deepEqual(await stepsOf(store, row), ["two"]);
+      assert.equal(await write(lease, row, null), true);
+      assert.equal(await store.load(row), null);
+      assert.equal(await write(lease, row, null), true, "deleting a missing row is not a lost lease");
+    },
+  },
+  {
+    name: "writeUnderLease changes nothing once another worker has the lease",
+    requires: "lock",
+    async run(store) {
+      const write = await leasedWriteOf(store);
+
+      if (!write) {
+        return;
+      }
+
+      const id = freshId("write-late");
+      const old = await leaseOn(store, id, 50);
+      await sleep(120);
+      const next = await leaseOn(store, id, 30_000);
+
+      assert.equal(await write(old, id, snapshot("late")), false);
+      assert.equal(await store.load(id), null, "a late save must not bring a row back");
+
+      await write(next, id, snapshot("next"));
+      assert.equal(await write(old, id, snapshot("late")), false);
+      assert.equal(await write(old, id, null), false);
+      assert.deepEqual(await stepsOf(store, id), ["next"]);
+    },
+  },
+  {
+    name: "writeUnderLease and a takeover cannot both win",
+    requires: "lock",
+    async run(store) {
+      const write = await leasedWriteOf(store);
+
+      if (!write) {
+        return;
+      }
+
+      for (let round = 0; round < 10; round++) {
+        const id = freshId("write-race");
+        const old = await leaseOn(store, id, 1);
+        await sleep(5);
+
+        // Whatever the order, what the new owner saves stays.
+        const late = Promise.all([1, 2, 3].map(() => write(old, id, snapshot("late"))));
+        const next = await leaseOn(store, id, 30_000);
+        assert.equal(await write(next, id, snapshot("next")), true);
+        await late;
+        assert.deepEqual(await stepsOf(store, id), ["next"]);
+      }
     },
   },
 ];

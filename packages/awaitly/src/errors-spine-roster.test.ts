@@ -24,27 +24,17 @@ describe("AWAITLY_SYSTEM_ERROR_CLASSES roster", () => {
   });
 
   it("each class produces an instance with a registered slug", () => {
-    const samples: Array<
-      [
-        new (props: Record<string, unknown>) => unknown,
-        Record<string, unknown>,
-      ]
-    > = [
-      [TimeoutError, { operation: "x", ms: 1 }],
-      [RetryExhaustedError, { operation: "x", attempts: 1 }],
-      [IterationLimitError, { stepId: "x", maxIterations: 1 }],
-      [RateLimitError, { retryAfterMs: 1 }],
-      [CircuitBreakerOpenError, { circuitName: "x" }],
-      [CompensationError, { step: "x" }],
-      [UnexpectedError, { cause: "x" }],
+    const samples = [
+      new TimeoutError({ operation: "x", ms: 1 }),
+      new RetryExhaustedError({ operation: "x", attempts: 1 }),
+      new IterationLimitError({ stepId: "x", maxIterations: 1 }),
+      new RateLimitError({ retryAfterMs: 1 }),
+      new CircuitBreakerOpenError({ circuitName: "x" }),
+      new CompensationError({ step: "x" }),
+      new UnexpectedError({ cause: "x" }),
     ];
-    for (const [Cls, props] of samples) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const instance = new (Cls as any)(props) as {
-        code?: string;
-        hint?: string;
-        docsUrl?: string;
-      };
+
+    for (const instance of samples) {
       expect(typeof instance.code).toBe("string");
       expect(isAwaitlySlug(instance.code!)).toBe(true);
       expect(typeof instance.hint).toBe("string");

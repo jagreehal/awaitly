@@ -58,8 +58,22 @@ export const resolveOnAbort = (
   });
 };
 
-/** The longest one timer can wait, about 24.8 days. */
-const LONGEST_TIMER = 2 ** 31 - 1;
+/** @internal The longest one timer can wait, about 24.8 days. Node fires a longer one at once. */
+export const LONGEST_TIMER = 2 ** 31 - 1;
+
+/** @internal Reads `now`, but stands still where that goes back, as a system clock does when it is corrected. */
+export function steadyTime(now: () => number): () => number {
+  let last = now();
+  let lost = 0;
+
+  return () => {
+    const time = now();
+    lost += Math.max(0, last - time);
+    last = time;
+
+    return time + lost;
+  };
+}
 
 /**
  * Real wall clock. `now()` is `Date.now()`. `sleep` uses as many timers in a

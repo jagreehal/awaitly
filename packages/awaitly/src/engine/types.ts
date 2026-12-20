@@ -1,7 +1,6 @@
-import type { SnapshotStore } from "../persistence";
 import type { AnyResultFn, WorkflowContext } from "../workflow/types";
 import type { RunStep } from "../core";
-import type { DurableOptions } from "../durable";
+import type { DurableOptions, DurableStore } from "../durable";
 
 /** A registered workflow definition */
 export interface WorkflowRegistration<
@@ -17,33 +16,48 @@ export interface WorkflowRegistration<
 }
 
 export interface EnqueueOptions {
-  /** Custom workflow execution ID (default: auto-generated UUID) */
+  /**
+   * Custom workflow execution ID (default: auto-generated UUID). A new job replaces one with the
+   * same ID that has not started. If that one has started, or is being enqueued at the same moment,
+   * the new job runs after it has ended.
+   */
   id?: string;
   /** Idempotency key for deduplication */
   idempotencyKey?: string;
-  /** Workflow input for idempotency conflict detection */
+  /** Workflow input for idempotency conflict detection. It is saved with the job, so a database store needs JSON values. */
   input?: unknown;
-  /** Custom metadata */
+  /** Custom metadata. The queue's own fields, such as `workflowName` and `engineState`, win over it. */
   metadata?: Record<string, unknown>;
 }
 
 export interface ScheduleOptions {
-  /** Repeat interval in milliseconds */
+  /** Repeat interval in milliseconds, at most 2,147,483,647 (about 24 days) */
   intervalMs: number;
   /** Run immediately on schedule creation */
   immediate?: boolean;
 }
 
 export interface EngineOptions {
-  /** Snapshot store for workflow persistence */
-  store: SnapshotStore;
+  /**
+   * Snapshot store for workflow persistence.
+   *
+   * To run several engines on one store, use one with leases (`WorkflowLock`,
+   * such as `postgres({ url, lock: {} })`). An engine then takes a job's lease
+   * before running it, and picks up jobs whose worker crashed once their lease
+   * expires. Without leases, run one engine: a job it leaves behind in a crash
+   * stays marked `running` until another job with its id takes its place.
+   */
+  store: DurableStore;
   /** Registered workflows keyed by name */
   workflows: Record<string, WorkflowRegistration>;
   /** Max parallel workflow runs per tick (default: 5) */
   concurrency?: number;
-  /** Event handler */
+  /**
+   * Event handler. A job's end is saved before it is reported, so that only one engine reports it.
+   * If the process crashes between the two, the event is lost: do what must happen in a step.
+   */
   onEvent?: (event: EngineEvent) => void;
-  /** Error handler for background operations */
+  /** Error handler for background operations. Also hears of a job that lost its lease and will run again. */
   onError?: (error: unknown) => void;
   /** Disable automatic OpenTelemetry spans for this engine. */
   telemetry?: boolean | undefined;
@@ -69,7 +83,7 @@ export interface Engine {
   unschedule(scheduleId: string): boolean;
   /** Start the polling loop */
   start(pollIntervalMs?: number): void;
-  /** Stop the polling loop gracefully */
+  /** Stop polling, remove all schedules, and wait for a tick that is still going. */
   stop(): Promise<void>;
   /** Execute a single tick manually (process pending workflows). Returns number processed. */
   tick(): Promise<number>;

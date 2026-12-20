@@ -12,45 +12,12 @@ import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
-import { describe, it, expect, afterEach } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEngine } from ".";
-import { ok, err } from "../core";
-import type { SnapshotStore, WorkflowSnapshot } from "../persistence";
+import { ok } from "../core";
+import type { SnapshotStore } from "../persistence";
+import { createLockedStore, createTestStore, failDeps, failFn, gate, testDeps, testFn } from "./test-helpers";
 import type { EngineEvent, WorkflowRegistration } from "./types";
-
-// Simple in-memory store for tests
-function createTestStore(): SnapshotStore {
-  const data = new Map<string, { snapshot: WorkflowSnapshot; updatedAt: Date }>();
-  return {
-    async save(id, snapshot) { data.set(id, { snapshot, updatedAt: new Date() }); },
-    async load(id) { return data.get(id)?.snapshot ?? null; },
-    async delete(id) { data.delete(id); },
-    async list(opts) {
-      const prefix = opts?.prefix ?? "";
-      const limit = opts?.limit ?? 100;
-      return Array.from(data.entries())
-        .filter(([id]) => !prefix || id.startsWith(prefix))
-        .sort(([, a], [, b]) => b.updatedAt.getTime() - a.updatedAt.getTime())
-        .slice(0, limit)
-        .map(([id, e]) => ({ id, updatedAt: e.updatedAt.toISOString() }));
-    },
-    async close() {},
-  };
-}
-
-const testDeps = {
-  greet: async (name: string) => ok(`Hello ${name}`),
-};
-const testFn: WorkflowRegistration['fn'] = async ({ step, deps }) => {
-  return await step("greet", () => deps.greet("world"));
-};
-
-const failDeps = {
-  fail: async () => err({ type: "FAIL" as const, message: "boom" }),
-};
-const failFn: WorkflowRegistration['fn'] = async ({ step, deps }) => {
-  return await step("fail-step", () => deps.fail());
-};
 
 let engine: ReturnType<typeof createEngine> | undefined;
 
@@ -64,6 +31,26 @@ afterEach(async () => {
 });
 
 describe("createEngine", () => {
+  it("runs an enqueued workflow registered as a non-enumerable own property", async () => {
+    const workflows: Record<string, WorkflowRegistration> = {};
+    Object.defineProperty(workflows, "greet", { value: { deps: testDeps, fn: testFn } });
+    const worker = createEngine({ store: createTestStore(), workflows });
+
+    await worker.enqueue("greet");
+
+    expect(await worker.tick()).toBe(1);
+  });
+
+  it("generates a usable job ID for a workflow name with the reserved prefix", async () => {
+    const worker = createEngine({
+      store: createTestStore(),
+      workflows: { __awaitly_greet: { deps: testDeps, fn: testFn } },
+    });
+
+    await worker.enqueue("__awaitly_greet");
+    expect(await worker.tick()).toBe(1);
+  });
+
   it("enqueue + tick: enqueues a workflow and processes it", async () => {
     const store = createTestStore();
     const events: EngineEvent[] = [];
@@ -187,6 +174,41 @@ describe("createEngine", () => {
     await expect(engine.enqueue("nonexistent")).rejects.toThrow("Unknown workflow: 'nonexistent'");
   });
 
+  it.each(["__awaitly_engine_ended__:job", "__awaitly_idem_running__:key", "idem:key"])("refuses the id %s, which awaitly keeps for its own rows", async (id) => {
+    engine = createEngine({ store: createTestStore(), workflows: { greet: { deps: testDeps, fn: testFn } } });
+
+    await expect(engine.enqueue("greet", { id })).rejects.toThrow("which awaitly keeps for its own rows");
+  });
+
+  it.each(["idem", "idem-running"])("keeps a job of the workflow %s apart from idempotency keys", async (name) => {
+    const store = createLockedStore();
+    const greet = vi.fn(async () => ok("hello"));
+    engine = createEngine({ store, workflows: { [name]: { deps: { greet }, fn: testFn } }, concurrency: 1 });
+    const jobs = [await engine.enqueue(name), await engine.enqueue(name, { id: "idem-running:order-1" })];
+    await engine.enqueue(name, { id: "other", idempotencyKey: "order-1" });
+
+    for (let i = 0; i < 3; i++) {
+      await engine.tick();
+    }
+
+    expect(greet).toHaveBeenCalledTimes(3);
+    expect(await Promise.all(jobs.map((id) => store.load(id)))).toEqual([null, null]);
+  });
+
+  it("runs a workflow whose generated id starts with engine-ended:", async () => {
+    const store = createLockedStore();
+    const greet = vi.fn(async () => ok("hello"));
+    engine = createEngine({
+      store,
+      workflows: { "engine-ended": { deps: { greet }, fn: testFn } },
+    });
+
+    await engine.enqueue("engine-ended");
+
+    expect(await engine.tick()).toBe(1);
+    expect(greet).toHaveBeenCalledOnce();
+  });
+
   it("respects concurrency limit", async () => {
     const store = createTestStore();
     let maxConcurrent = 0;
@@ -196,7 +218,7 @@ describe("createEngine", () => {
       slow: async () => {
         currentConcurrent++;
         maxConcurrent = Math.max(maxConcurrent, currentConcurrent);
-        await new Promise(r => setTimeout(r, 50));
+        await new Promise(r => setTimeout(r, 0));
         currentConcurrent--;
         return ok("done");
       },
@@ -248,6 +270,60 @@ describe("createEngine", () => {
     expect(types).toContain("schedule_removed");
   });
 
+  it("unschedules every timer registered under the returned schedule ID", async () => {
+    vi.useFakeTimers();
+
+    try {
+      const onEvent = vi.fn();
+
+      const worker = createEngine({
+        store: createTestStore(),
+        workflows: { greet: { deps: testDeps, fn: testFn } },
+        onEvent,
+      });
+
+      worker.schedule("greet", { id: "recurring", intervalMs: 100 });
+      const schedule = worker.schedule("greet", { id: "recurring", intervalMs: 100 });
+      expect(worker.unschedule(schedule)).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "workflow_enqueued" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses a name that only every object has", async () => {
+    await expect(createEngine({ store: createTestStore(), workflows: {} }).enqueue("toString")).rejects.toThrow("Unknown workflow");
+  });
+
+  it("does not let custom metadata change what the queue goes by", async () => {
+    const onEvent = vi.fn();
+    const workflows = { greet: { deps: testDeps, fn: testFn }, other: { deps: failDeps, fn: failFn } };
+    const worker = createEngine({ store: createTestStore(), workflows, onEvent });
+
+    await worker.enqueue("greet", { metadata: { engineState: "failed", workflowName: "other" } });
+
+    expect(await worker.tick()).toBe(1);
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "workflow_completed", workflowName: "greet" }));
+  });
+
+  it("stops schedules, and waits for a tick, when it was never started", async () => {
+    const work = gate();
+    const seen: Array<string> = [];
+    const workflows = { slow: { deps: {}, fn: () => work.opened } };
+    const worker = createEngine({ store: createTestStore(), workflows, onEvent: ({ type }) => { seen.push(type); } });
+    worker.schedule("slow", { intervalMs: 60_000 });
+    await worker.enqueue("slow");
+    const ticking = worker.tick();
+    const stopping = worker.stop().then(() => { seen.push("stopped"); });
+    work.open();
+    await Promise.all([ticking, stopping]);
+
+    expect(worker.status().pendingSchedules).toBe(0);
+    expect(seen.slice(-2)).toEqual(["engine_tick", "stopped"]);
+  });
+
   it("start/stop lifecycle emits events", async () => {
     const store = createTestStore();
     const events: EngineEvent[] = [];
@@ -263,8 +339,7 @@ describe("createEngine", () => {
     engine.start(5000); // Long interval so it doesn't tick again
     expect(engine.status().running).toBe(true);
 
-    // Wait for initial tick to complete
-    await new Promise(r => setTimeout(r, 100));
+    await vi.waitFor(() => { expect(events.map(({ type }) => type)).toContain("engine_tick"); });
 
     await engine.stop();
     expect(engine.status().running).toBe(false);
@@ -352,6 +427,15 @@ describe("createEngine", () => {
     engine.unschedule(sid);
     await engine.stop();
     expect(engine.status()).toEqual({ running: false, pendingSchedules: 0 });
+  });
+
+  it("refuses an interval that a timer cannot wait", () => {
+    const thirtyDays = 30 * 24 * 60 * 60_000;
+    const engine = createEngine({ store: createTestStore(), workflows: {} });
+
+    expect(() => engine.schedule("greet", { intervalMs: thirtyDays })).toThrow(RangeError);
+    expect(() => { engine.start(thirtyDays); }).toThrow(RangeError);
+    expect(() => engine.schedule("greet", { intervalMs: -1000 })).toThrow(RangeError);
   });
 
   it("enqueue with custom id uses that id", async () => {

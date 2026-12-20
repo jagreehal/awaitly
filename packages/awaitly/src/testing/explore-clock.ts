@@ -20,7 +20,8 @@ export interface Move {
   label: string;
   /** Tells apart moves that share a label, the same way in every run. */
   id: string;
-  take: () => void;
+  /** The promise, if any, ends when all the move does is done. */
+  take: () => void | Promise<void>;
 }
 
 /** Something the workflow waits on, and what can happen to it next. */
@@ -124,6 +125,8 @@ const describe = ({ min, max }: Timer): string => (min === max ? `${min} ms` : `
 export interface HeldClock extends Held<Clock> {
   /** A dep was called. Returns how it can settle at a later stop, or undefined while a timer has to fire first. */
   called: () => () => (() => void) | undefined;
+  /** Whether something waits for a timer that never fires. */
+  isEndless: () => boolean;
   /** The run is over: later reads of the time choose nothing. */
   close: () => void;
   /** For each jittered wait, in order, delays that fit what happened. */
@@ -153,6 +156,8 @@ export interface ClockOptions {
 /** A clock that stands still until one of its timers is taken as a move. */
 export function holdClock({ onSleep, choose, pickDelay, acts }: ClockOptions): HeldClock {
   const timers = new Set<Timer>();
+  /** Those that last until they are aborted, so they are never a move */
+  const endless = new Set<Timer>();
   /** Every jittered delay reported, with the timer that waited for it. */
   const picked = new Map<DelayRange, { delay: number; timer?: Timer }>();
   let closed = false;
@@ -250,7 +255,7 @@ export function holdClock({ onSleep, choose, pickDelay, acts }: ClockOptions): H
   const either = (...values: Array<[value: number, label: string]>): number => {
     let [[seen]] = values;
 
-    choose(
+    void choose(
       values.map(([value, label]) => ({
         label,
         id: label,
@@ -369,8 +374,9 @@ export function holdClock({ onSleep, choose, pickDelay, acts }: ClockOptions): H
             },
           };
 
-          // One that lasts until it is aborted is never a move.
-          if (min !== Infinity) {
+          if (min === Infinity) {
+            endless.add(timer);
+          } else {
             timers.add(timer);
 
             if (reported) {
@@ -380,7 +386,12 @@ export function holdClock({ onSleep, choose, pickDelay, acts }: ClockOptions): H
 
           onSleep({ min, max });
 
-          return { cancel: () => { timers.delete(timer); } };
+          return {
+            cancel() {
+              timers.delete(timer);
+              endless.delete(timer);
+            },
+          };
         });
       },
     },
@@ -393,6 +404,7 @@ export function holdClock({ onSleep, choose, pickDelay, acts }: ClockOptions): H
         return added && (() => { advance(added); outlive(); });
       };
     },
+    isEndless: () => endless.size > 0,
     close() {
       closed = true;
     },

@@ -31,8 +31,9 @@
         "!dist/**"
       ]
     },
+    // awaitly's tests read its own dist and awaitly-mongo's, so neither may be rebuilt while they run.
     "test": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["^build", "build", "awaitly-mongo#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!dist/**",

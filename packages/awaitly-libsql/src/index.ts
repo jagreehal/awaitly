@@ -7,7 +7,7 @@
  */
 
 import { createClient } from "@libsql/client";
-import type { WorkflowSnapshot, SnapshotStore } from "awaitly/durable";
+import type { WorkflowSnapshot } from "awaitly/durable";
 import type { WorkflowLock } from "awaitly/durable";
 import {
   type ResumeState,
@@ -19,7 +19,7 @@ import {
   serializeResumeState,
   deserializeResumeState,
 } from "awaitly/durable";
-import { createLibSqlLock, type LibSqlClient, type LibSqlLockOptions } from "./libsql-lock";
+import { createLibSqlLock, nextRowId, type LibSqlClient, type LibSqlLockOptions } from "./libsql-lock";
 
 export type { SnapshotStore, WorkflowSnapshot } from "awaitly/durable";
 export type { WorkflowLock } from "awaitly/durable";
@@ -38,9 +38,12 @@ export interface LibSqlOptions {
   url: string;
   /** Auth token for remote Turso instances. */
   authToken?: string;
-  /** Table name for snapshots. @default 'awaitly_snapshots' */
+  /** Table name for snapshots, created when it is missing. One of your own needs a rowid. @default 'awaitly_snapshots' */
   table?: string;
-  /** Key prefix for IDs. @default '' */
+  /**
+   * Key prefix for IDs. Give each store a prefix that none of the others starts with: `team:` also covers `team:west:`.
+   * @default ''
+   */
   prefix?: string;
   /** Bring your own `@libsql/client` client. */
   client?: LibSqlClient;
@@ -146,7 +149,7 @@ export function libsql(urlOrOptions: string | LibSqlOptions): LibSqlStore {
       await client.execute({
         sql: `INSERT INTO ${tableName} (id, snapshot, updated_at)
               VALUES (?, ?, datetime('now'))
-              ON CONFLICT(id) DO UPDATE SET snapshot = ?, updated_at = datetime('now')`,
+              ON CONFLICT(id) DO UPDATE SET snapshot = ?, updated_at = datetime('now'), rowid = ${nextRowId(tableName)}`,
         args: [fullId, json, json],
       });
     },
@@ -186,17 +189,18 @@ export function libsql(urlOrOptions: string | LibSqlOptions): LibSqlStore {
       const filterPrefix = prefix + (options?.prefix ?? "");
       const limit = options?.limit ?? 100;
 
+      // SQLite saves UTC without saying so, and a date like that is read as local time.
       const result = await client.execute({
-        sql: `SELECT id, updated_at FROM ${tableName}
-              WHERE id LIKE ?
-              ORDER BY updated_at DESC
+        sql: `SELECT id, strftime('%Y-%m-%dT%H:%M:%SZ', updated_at) AS saved_at FROM ${tableName}
+              WHERE instr(id, ?) = 1
+              ORDER BY updated_at DESC, rowid DESC
               LIMIT ?`,
-        args: [filterPrefix + "%", limit],
+        args: [filterPrefix, limit],
       });
 
       return result.rows.map(row => ({
         id: (row.id as string).slice(prefix.length),
-        updatedAt: row.updated_at as string,
+        updatedAt: row.saved_at as string,
       }));
     },
 
@@ -210,15 +214,21 @@ export function libsql(urlOrOptions: string | LibSqlOptions): LibSqlStore {
   if (lock) {
     store.tryAcquire = async (id, options) => {
       await ensureTable();
-      return lock.tryAcquire(id, options);
+      return lock.tryAcquire(prefix + id, options);
     };
     store.release = async (id, ownerToken) => {
       await ensureTable();
-      return lock.release(id, ownerToken);
+      return lock.release(prefix + id, ownerToken);
     };
     store.renew = async (id, ownerToken, options) => {
       await ensureTable();
-      return lock.renew(id, ownerToken, options);
+      return lock.renew(prefix + id, ownerToken, options);
+    };
+
+    store.writeUnderLease = async (lease, rowId, snapshot) => {
+      await ensureTable();
+
+      return lock.writeRow({ ...lease, id: prefix + lease.id }, { table: tableName, id: prefix + rowId, json: snapshot && JSON.stringify(snapshot) });
     };
   }
 

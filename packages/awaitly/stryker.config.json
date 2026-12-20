@@ -20,6 +20,13 @@
   "concurrency": 4,
   "mutate": [
     "src/durable/index.ts",
+    "src/durable/checkpoint.ts",
+    "src/durable/idempotency.ts",
+    "src/durable/json-values.ts",
+    "src/durable/lease.ts",
+    "src/durable/load-checkpoint.ts",
+    "src/durable/runs.ts",
+    "src/durable/step-order.ts",
     "src/workflow/execute.ts",
     "src/saga.ts",
     "src/circuit-breaker.ts",

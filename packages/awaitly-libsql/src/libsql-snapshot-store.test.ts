@@ -1,5 +1,5 @@
 import { createClient } from "@libsql/client";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { libsql } from "./index";
 
 describe("libsql() SnapshotStore", () => {
@@ -15,6 +15,39 @@ describe("libsql() SnapshotStore", () => {
     await store.close();
     expect(client.closed).toBe(false);
     client.close();
+  });
+
+  it("keeps a lease that was taken by a worker whose clock is behind", async () => {
+    const store = libsql({ url: "file::memory:", lock: {} });
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 3_600_000 });
+
+    try {
+      const held = await store.tryAcquire?.("job", { ttlMs: 30_000 });
+      expect(await store.renew?.("job", held?.ownerToken ?? "", { ttlMs: 30_000 })).toBe(true);
+      expect(await store.tryAcquire?.("job", { ttlMs: 30_000 })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      await store.close();
+    }
+  });
+
+  it("lists the newest first among rows saved in the same second", async () => {
+    const store = libsql({ url: "file::memory:", lock: {} });
+    const ids = ["1", "2", "3", "4", "5"];
+
+    for (const id of [...ids, "2"]) {
+      await store.save(id, { formatVersion: 1, steps: {}, execution: { status: "running", lastUpdated: "" } });
+    }
+
+    expect((await store.list()).map(({ id }) => id)).toEqual(["2", "5", "4", "3", "1"]);
+
+    const lease = await store.tryAcquire?.("3");
+    await store.writeUnderLease?.({ id: "3", ownerToken: lease?.ownerToken ?? "" }, "3", {
+      formatVersion: 1, steps: {}, execution: { status: "running", lastUpdated: "" },
+    });
+
+    expect((await store.list({ limit: 1 })).map(({ id }) => id)).toEqual(["3"]);
+    await store.close();
   });
 
   describe("table name validation (SQL injection prevention)", () => {

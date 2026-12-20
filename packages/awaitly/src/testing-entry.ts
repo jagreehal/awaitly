@@ -93,6 +93,10 @@ export {
   type ExploredRun,
 } from "./testing/explore";
 
+export type { Share, Shareable } from "./testing/explore-calls";
+
+export type { Crashable } from "./testing/explore-process";
+
 // Store Conformance — the contract every durable store adapter must satisfy.
 export {
   durableStoreContract,

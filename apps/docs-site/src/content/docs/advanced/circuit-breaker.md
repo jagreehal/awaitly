@@ -80,7 +80,7 @@ The circuit breaker has three states:
 |-------|-------------|
 | `CLOSED` | Normal operation. Failures are tracked. |
 | `OPEN` | Circuit tripped. All calls fail immediately. |
-| `HALF_OPEN` | Testing recovery. Limited calls allowed. |
+| `HALF_OPEN` | Testing recovery. Up to `halfOpenMax` calls go through, and others fail with `CircuitOpenError`. If the test calls have not all settled `resetTimeout` after the last one started, a new set is allowed. A slow test call still counts when it succeeds later. |
 
 ```typescript
 const stats = breaker.getStats();
@@ -145,7 +145,7 @@ const emailBreaker = createCircuitBreaker('email', {
 {
   failureThreshold: number;  // Failures before opening (required)
   resetTimeout: number;      // Ms before half-open (required)
-  halfOpenMax?: number;      // Test calls allowed (default: 1)
+  halfOpenMax?: number;      // Test calls allowed (default: 3)
   windowSize?: number;       // Failure counting window (default: 60000)
   clock?: Clock;             // Time source for windows / resetTimeout (default: systemClock)
 }

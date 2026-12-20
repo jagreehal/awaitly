@@ -6,9 +6,9 @@
  * Supports both WorkflowSnapshot and ResumeState (serialized via serializeResumeState).
  */
 
-import type { Db, MongoClientOptions } from "mongodb";
+import type { ClientSession, Db, MongoClientOptions } from "mongodb";
 import { MongoClient as MongoClientImpl } from "mongodb";
-import type { WorkflowSnapshot, SnapshotStore } from "awaitly/durable";
+import type { WorkflowSnapshot } from "awaitly/durable";
 import type { WorkflowLock } from "awaitly/durable";
 import {
   type ResumeState,
@@ -42,13 +42,19 @@ export type { StoreSaveInput, StoreLoadResult } from "awaitly/durable";
  * Options for the mongo() shorthand function.
  */
 export interface MongoOptions {
-  /** MongoDB connection URL. */
+  /**
+   * MongoDB connection URL. With one server in it, the store talks to that server alone. For a replica set, add
+   * `replicaSet=<name>` so that the driver finds the primary, also after an election.
+   */
   url: string;
-  /** Database name. @default 'awaitly' */
+  /** Database name. Needed for a name that a URL has to escape. @default the one in `url`, as it is written there, or 'awaitly' */
   database?: string;
   /** Collection name for snapshots. @default 'awaitly_snapshots' */
   collection?: string;
-  /** Key prefix for IDs. @default '' */
+  /**
+   * Key prefix for IDs. Give each store a prefix that none of the others starts with: `team:` also covers `team:west:`.
+   * @default ''
+   */
   prefix?: string;
   /** Bring your own client. */
   client?: MongoClientImpl;
@@ -67,6 +73,13 @@ export interface MongoStore extends Partial<WorkflowLock> {
   list(options?: { prefix?: string; limit?: number }): Promise<Array<{ id: string; updatedAt: string }>>;
   close(): Promise<void>;
 }
+
+/**
+ * Whether the driver should talk to the server in `url` and look for no others. A URL with several servers, or
+ * that says how to connect, is left to the driver.
+ */
+const namesOneServer = (url: string): boolean =>
+  !/^mongodb\+srv:|^mongodb:\/\/(?:[^/?]*@)?[^@/?]*,[^@/?]*(?:[/?]|$)|[?&](?:directConnection|replicaSet|loadBalanced)=/i.test(url);
 
 // =============================================================================
 // mongo() - One-liner Snapshot Store Setup
@@ -122,41 +135,62 @@ export function mongo(urlOrOptions: string | MongoOptions): MongoStore {
 
   const ownClient = !opts.client;
   let client: MongoClientImpl | undefined = opts.client;
-  let db: Db | undefined;
-  let connected = false;
-  let lock: { tryAcquire: WorkflowLock["tryAcquire"]; release: WorkflowLock["release"]; renew: NonNullable<WorkflowLock["renew"]> } | null = null;
+  /** Shared by the first calls, so that none of them goes on before the lock is there. */
+  let connecting: Promise<Db> | undefined;
+  let lock: ReturnType<typeof createMongoLock> | null = null;
+  let transactions: Promise<boolean> | undefined;
 
-  const ensureConnected = async (): Promise<Db> => {
-    if (db && connected) return db;
+  // A field that is undefined is left out, as in JSON. The driver would save it as null.
+  const snapshotsIn = (db: Db) => db.collection<SnapshotDoc>(collectionName, { ignoreUndefined: true });
 
+  const connect = async (): Promise<Db> => {
     if (!client) {
       client = new MongoClientImpl(opts.url, {
-        directConnection: !opts.url.includes("mongodb+srv://"),
+        ...(namesOneServer(opts.url) && { directConnection: true }),
         ...opts.clientOptions,
       });
     }
 
     await client.connect();
-    connected = true;
-    db = client.db(databaseName);
+    const db = client.db(databaseName);
 
     // Create index on updatedAt for list queries
-    const collection = db.collection<SnapshotDoc>(collectionName);
-    await collection.createIndex({ updatedAt: -1 }, { background: true }).catch(() => {
+    const collection = snapshotsIn(db);
+    await collection.createIndex({ updatedAt: -1 }).catch(() => {
       // Index may already exist, ignore error
     });
 
-    if (opts.lock && !lock) {
-      lock = createMongoLock(db, opts.lock);
-    }
+    lock = opts.lock ? createMongoLock(db, opts.lock) : null;
 
     return db;
+  };
+
+  const ensureConnected = (): Promise<Db> => {
+    connecting ??= connect().catch((error: unknown) => {
+      connecting = undefined;
+      throw error;
+    });
+
+    return connecting;
+  };
+
+  /** Whether the server has transactions: a replica set or a sharded cluster does, a standalone server does not. */
+  const hasTransactions = (db: Db): Promise<boolean> => {
+    transactions ??= db.command({ hello: 1 }).then(
+      (hello) => hello.setName !== undefined || hello.msg === "isdbgrid",
+      (error: unknown) => {
+        transactions = undefined;
+        throw error;
+      }
+    );
+
+    return transactions;
   };
 
   const store: MongoStore = {
     async save(id: string, state: StoreSaveInput): Promise<void> {
       const db = await ensureConnected();
-      const collection = db.collection<SnapshotDoc>(collectionName);
+      const collection = snapshotsIn(db);
       const fullId = prefix + id;
       const toStore = isResumeState(state) ? serializeResumeState(state) : state;
       await collection.updateOne(
@@ -173,7 +207,7 @@ export function mongo(urlOrOptions: string | MongoOptions): MongoStore {
 
     async load(id: string): Promise<StoreLoadResult> {
       const db = await ensureConnected();
-      const collection = db.collection<SnapshotDoc>(collectionName);
+      const collection = snapshotsIn(db);
       const fullId = prefix + id;
       const doc = await collection.findOne({ _id: fullId });
       if (!doc) return null;
@@ -192,16 +226,22 @@ export function mongo(urlOrOptions: string | MongoOptions): MongoStore {
 
     async delete(id: string): Promise<void> {
       const db = await ensureConnected();
-      const collection = db.collection<SnapshotDoc>(collectionName);
+      const collection = snapshotsIn(db);
       const fullId = prefix + id;
       await collection.deleteOne({ _id: fullId });
     },
 
     async list(options?: { prefix?: string; limit?: number }): Promise<Array<{ id: string; updatedAt: string }>> {
       const db = await ensureConnected();
-      const collection = db.collection<SnapshotDoc>(collectionName);
+      const collection = snapshotsIn(db);
       const filterPrefix = prefix + (options?.prefix ?? "");
       const limit = options?.limit ?? 100;
+
+      // To MongoDB, 0 is no limit.
+      if (limit === 0) {
+        return [];
+      }
+
       const escaped = filterPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
       const cursor = collection
@@ -219,8 +259,7 @@ export function mongo(urlOrOptions: string | MongoOptions): MongoStore {
     async close(): Promise<void> {
       if (ownClient && client) {
         await client.close();
-        connected = false;
-        db = undefined;
+        connecting = undefined;
       }
     },
 
@@ -228,19 +267,50 @@ export function mongo(urlOrOptions: string | MongoOptions): MongoStore {
     async tryAcquire(id: string, options?: { ttlMs?: number }): Promise<{ ownerToken: string } | null> {
       await ensureConnected();
       if (!lock) return null;
-      return lock.tryAcquire(id, options);
+      return lock.tryAcquire(prefix + id, options);
     },
 
     async release(id: string, ownerToken: string): Promise<void> {
       await ensureConnected();
       if (!lock) return;
-      return lock.release(id, ownerToken);
+      return lock.release(prefix + id, ownerToken);
     },
 
     async renew(id: string, ownerToken: string, opts?: { ttlMs?: number }): Promise<boolean> {
       await ensureConnected();
       if (!lock) return false;
-      return lock.renew(id, ownerToken, opts);
+      return lock.renew(prefix + id, ownerToken, opts);
+    },
+
+    async writeUnderLease(lease, rowId, snapshot): Promise<boolean | undefined> {
+      const db = await ensureConnected();
+      const held = lock;
+
+      if (!held || !client) {
+        return false;
+      }
+
+      const collection = snapshotsIn(db);
+
+      const writeIfHeld = async (session: ClientSession): Promise<boolean> => {
+        if (!(await held.hold(prefix + lease.id, lease.ownerToken, session))) {
+          return false;
+        }
+
+        const row = { _id: prefix + rowId };
+        await (snapshot
+          ? collection.updateOne(row, { $set: { snapshot, updatedAt: new Date() } }, { upsert: true, session })
+          : collection.deleteOne(row, { session }));
+
+        return true;
+      };
+
+      // Without a transaction, another worker could take the lease between the check and the write.
+      if (!(await hasTransactions(db))) {
+        return undefined;
+      }
+
+      return client.withSession((session) => session.withTransaction(() => writeIfHeld(session)));
     },
   };
 
@@ -249,6 +319,7 @@ export function mongo(urlOrOptions: string | MongoOptions): MongoStore {
     delete store.tryAcquire;
     delete store.release;
     delete store.renew;
+    delete store.writeUnderLease;
   }
 
   return store;

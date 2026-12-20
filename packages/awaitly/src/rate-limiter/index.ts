@@ -29,7 +29,9 @@
  * ```
  */
 
+import { steadyTime } from "../clock";
 import { err, type Result, type AsyncResult } from "../core";
+import { createTokenBucket, createWaiters } from "./token-bucket";
 
 // =============================================================================
 // Types
@@ -46,7 +48,7 @@ export interface RateLimiterConfig {
 
   /**
    * Burst capacity - allows brief spikes above the rate.
-   * @default maxPerSecond * 2
+   * @default maxPerSecond * 2, and at least 1
    */
   burstCapacity?: number;
 
@@ -204,68 +206,18 @@ export function createRateLimiter(
   config: RateLimiterConfig
 ): RateLimiter {
   const { maxPerSecond, strategy = "wait" } = config;
-  const maxTokens = config.burstCapacity ?? maxPerSecond * 2;
+  const maxTokens = config.burstCapacity ?? Math.max(1, maxPerSecond * 2);
 
-  let tokens = maxTokens;
-  let lastRefill = Date.now();
-  const refillRate = maxPerSecond / 1000; // tokens per ms
-
-  // Queue for waiting requests
-  const waitQueue: Array<() => void> = [];
-
-  /**
-   * Refill tokens based on elapsed time.
-   */
-  function refill(): void {
-    const now = Date.now();
-    const elapsed = now - lastRefill;
-    const tokensToAdd = elapsed * refillRate;
-    tokens = Math.min(maxTokens, tokens + tokensToAdd);
-    lastRefill = now;
+  // Each operation takes one token, so with less none would ever run.
+  if (!(maxPerSecond > 0 && Number.isFinite(maxPerSecond) && maxTokens >= 1)) {
+    throw new RangeError(`Rate limiter '${name}' needs a finite maxPerSecond above 0 and a burstCapacity of at least 1.`);
   }
 
-  /**
-   * Try to consume a token.
-   * Returns remaining wait time if no tokens available.
-   */
-  function tryConsume(): number {
-    refill();
-    if (tokens >= 1) {
-      tokens -= 1;
-      return 0;
-    }
-    // Calculate wait time for next token
-    const tokensNeeded = 1 - tokens;
-    return Math.ceil(tokensNeeded / refillRate);
-  }
-
-  /**
-   * Wait for a token to be available.
-   */
-  async function waitForToken(): Promise<void> {
-    return new Promise((resolve) => {
-      const check = () => {
-        const waitTime = tryConsume();
-        if (waitTime === 0) {
-          resolve();
-        } else {
-          waitQueue.push(check);
-          setTimeout(() => {
-            const idx = waitQueue.indexOf(check);
-            if (idx !== -1) {
-              waitQueue.splice(idx, 1);
-              check();
-            }
-          }, waitTime);
-        }
-      };
-      check();
-    });
-  }
+  const bucket = createTokenBucket(maxTokens, maxPerSecond);
 
   return {
     async execute<T>(operation: () => T | Promise<T>): Promise<T> {
-      const waitTime = tryConsume();
+      const waitTime = bucket.take(1);
 
       if (waitTime > 0) {
         if (strategy === "reject") {
@@ -277,7 +229,7 @@ export function createRateLimiter(
         }
 
         // Wait strategy
-        await waitForToken();
+        await bucket.wait(1);
       }
 
       return operation();
@@ -286,7 +238,7 @@ export function createRateLimiter(
     async executeResult<T, E>(
       operation: () => Result<T, E> | AsyncResult<T, E>
     ): AsyncResult<T, E | RateLimitExceededError> {
-      const waitTime = tryConsume();
+      const waitTime = bucket.take(1);
 
       if (waitTime > 0) {
         if (strategy === "reject") {
@@ -298,27 +250,23 @@ export function createRateLimiter(
         }
 
         // Wait strategy
-        await waitForToken();
+        await bucket.wait(1);
       }
 
       return operation();
     },
 
     getStats(): RateLimiterStats {
-      refill();
       return {
-        availableTokens: Math.floor(tokens),
+        availableTokens: Math.floor(bucket.available()),
         maxTokens,
         tokensPerSecond: maxPerSecond,
-        waitingCount: waitQueue.length,
+        waitingCount: bucket.waiting(),
       };
     },
 
     reset(): void {
-      tokens = maxTokens;
-      lastRefill = Date.now();
-      // Clear wait queue
-      waitQueue.length = 0;
+      bucket.reset();
     },
   };
 }
@@ -358,7 +306,7 @@ export interface ConcurrencyLimiter {
   getStats(): ConcurrencyLimiterStats;
 
   /**
-   * Reset the concurrency limiter.
+   * Reject every queued operation. Running ones keep their slots until they finish.
    */
   reset(): void;
 }
@@ -388,14 +336,21 @@ export function createConcurrencyLimiter(
 ): ConcurrencyLimiter {
   const { maxConcurrent, strategy = "queue", maxQueueSize = Infinity } = config;
 
+  if (!(maxConcurrent >= 1)) {
+    throw new RangeError(`Concurrency limiter '${name}' needs a maxConcurrent of at least 1.`);
+  }
+
   let activeCount = 0;
   const queue: Array<{ resolve: () => void; reject: (e: unknown) => void }> = [];
+
+  /** `maxConcurrent` can be a fraction, and part of a slot is none. */
+  const hasFreeSlot = (): boolean => activeCount + 1 <= maxConcurrent;
 
   /**
    * Acquire a slot.
    */
   async function acquire(): Promise<void> {
-    if (activeCount < maxConcurrent) {
+    if (hasFreeSlot()) {
       activeCount++;
       return;
     }
@@ -429,7 +384,7 @@ export function createConcurrencyLimiter(
    */
   function release(): void {
     activeCount--;
-    if (queue.length > 0 && activeCount < maxConcurrent) {
+    if (queue.length > 0 && hasFreeSlot()) {
       activeCount++;
       const next = queue.shift();
       next?.resolve();
@@ -491,7 +446,7 @@ export function createConcurrencyLimiter(
     },
 
     reset(): void {
-      activeCount = 0;
+      // Running operations keep their slots, and free them when they finish
       // Reject all queued operations
       while (queue.length > 0) {
         const item = queue.shift();
@@ -523,7 +478,8 @@ export interface CombinedLimiterConfig {
 /**
  * Create a combined rate + concurrency limiter.
  *
- * Operations are first rate-limited, then concurrency-limited.
+ * Operations first wait for a free place, then for the rate, so calls never start faster than the rate allows.
+ * One that waits for the rate already has its place.
  *
  * @param name - Name for the limiter
  * @param config - Combined limiter configuration
@@ -557,19 +513,10 @@ export function createCombinedLimiter(
     concurrency,
 
     async execute<T>(operation: () => T | Promise<T>): Promise<T> {
-      // Apply rate limiting first
-      let op = operation;
-      if (rate) {
-        const originalOp = op;
-        op = () => rate.execute(originalOp);
-      }
+      const run = () => (rate ? rate.execute(operation) : operation());
 
-      // Then apply concurrency limiting
-      if (concurrency) {
-        return concurrency.execute(op);
-      }
-
-      return op();
+      // The rate is asked last, right before the call: one let through earlier could start together with others.
+      return concurrency ? concurrency.execute(run) : run();
     },
   };
 }
@@ -651,6 +598,13 @@ export interface FixedWindowLimiter {
   reset(): void;
 }
 
+/** A negative cost would add capacity, and NaN or Infinity cannot be counted. */
+function assertCost(cost: number): void {
+  if (!(cost >= 0 && Number.isFinite(cost))) {
+    throw new RangeError(`The cost of an operation must be a finite number of 0 or more, not ${cost}.`);
+  }
+}
+
 /**
  * Create a fixed window rate limiter.
  *
@@ -681,22 +635,28 @@ export function createFixedWindowLimiter(
 ): FixedWindowLimiter {
   const { limit, windowMs = 1000, strategy = "wait" } = config;
 
-  let windowStart = Date.now();
+  if (!(limit >= 0 && windowMs >= 0 && Number.isFinite(windowMs))) {
+    throw new RangeError(`Rate limiter '${name}' needs a limit of 0 or more and a finite windowMs of 0 or more.`);
+  }
+
+  const readTime = steadyTime(() => Date.now());
+  let windowStart = readTime();
   let requestCount = 0;
-  const waitQueue: Array<{ resolve: () => void; cost: number }> = [];
+  const waiters = createWaiters();
 
   /**
    * Reset window if needed and return remaining time.
    */
   function checkWindow(): number {
-    const now = Date.now();
+    const now = readTime();
     const elapsed = now - windowStart;
 
     if (elapsed >= windowMs) {
       // New window
       windowStart = now;
       requestCount = 0;
-      return 0;
+
+      return windowMs;
     }
 
     return windowMs - elapsed;
@@ -717,32 +677,10 @@ export function createFixedWindowLimiter(
     return remainingMs;
   }
 
-  /**
-   * Wait for next window.
-   */
-  async function waitForWindow(cost: number): Promise<void> {
-    return new Promise((resolve) => {
-      const check = () => {
-        const waitTime = tryConsume(cost);
-        if (waitTime === 0) {
-          resolve();
-        } else {
-          waitQueue.push({ resolve: check, cost });
-          setTimeout(() => {
-            const idx = waitQueue.findIndex((w) => w.resolve === check);
-            if (idx !== -1) {
-              waitQueue.splice(idx, 1);
-              check();
-            }
-          }, waitTime);
-        }
-      };
-      check();
-    });
-  }
-
   return {
     async execute<T>(operation: () => T | Promise<T>, cost = 1): Promise<T> {
+      assertCost(cost);
+
       // Reject immediately if cost exceeds limit - can never succeed
       if (cost > limit) {
         throw {
@@ -763,7 +701,7 @@ export function createFixedWindowLimiter(
           } as RateLimitExceededError;
         }
 
-        await waitForWindow(cost);
+        await waiters.wait(() => tryConsume(cost));
       }
 
       return operation();
@@ -773,6 +711,8 @@ export function createFixedWindowLimiter(
       operation: () => Result<T, E> | AsyncResult<T, E>,
       cost = 1
     ): AsyncResult<T, E | RateLimitExceededError> {
+      assertCost(cost);
+
       // Reject immediately if cost exceeds limit - can never succeed
       if (cost > limit) {
         return err({
@@ -793,7 +733,7 @@ export function createFixedWindowLimiter(
           });
         }
 
-        await waitForWindow(cost);
+        await waiters.wait(() => tryConsume(cost));
       }
 
       return operation();
@@ -806,14 +746,14 @@ export function createFixedWindowLimiter(
         limit,
         windowMs,
         remainingMs,
-        waitingCount: waitQueue.length,
+        waitingCount: waiters.count(),
       };
     },
 
     reset(): void {
-      windowStart = Date.now();
+      windowStart = readTime();
       requestCount = 0;
-      waitQueue.length = 0;
+      waiters.retry();
     },
   };
 }
@@ -833,7 +773,7 @@ export interface CostBasedRateLimiterConfig {
 
   /**
    * Maximum token capacity (burst capacity).
-   * @default tokensPerSecond * 2
+   * @default tokensPerSecond * 2, and at least 1
    */
   maxTokens?: number;
 
@@ -926,76 +866,29 @@ export function createCostBasedRateLimiter(
   config: CostBasedRateLimiterConfig
 ): CostBasedRateLimiter {
   const { tokensPerSecond, strategy = "wait" } = config;
-  const maxTokens = config.maxTokens ?? tokensPerSecond * 2;
+  const maxTokens = config.maxTokens ?? Math.max(1, tokensPerSecond * 2);
 
-  let tokens = maxTokens;
-  let lastRefill = Date.now();
-  const refillRate = tokensPerSecond / 1000; // tokens per ms
-
-  const waitQueue: Array<{ check: () => void; cost: number }> = [];
-
-  /**
-   * Refill tokens based on elapsed time.
-   */
-  function refill(): void {
-    const now = Date.now();
-    const elapsed = now - lastRefill;
-    const tokensToAdd = elapsed * refillRate;
-    tokens = Math.min(maxTokens, tokens + tokensToAdd);
-    lastRefill = now;
+  // Otherwise a call that waits for tokens would never run.
+  if (!(tokensPerSecond > 0 && Number.isFinite(tokensPerSecond) && maxTokens >= 0)) {
+    throw new RangeError(`Rate limiter '${name}' needs a finite tokensPerSecond above 0 and a maxTokens of 0 or more.`);
   }
 
-  /**
-   * Try to consume tokens.
-   * Returns remaining wait time if insufficient tokens.
-   */
-  function tryConsume(cost: number): number {
-    refill();
-    if (tokens >= cost) {
-      tokens -= cost;
-      return 0;
-    }
-    // Calculate wait time for needed tokens
-    const tokensNeeded = cost - tokens;
-    return Math.ceil(tokensNeeded / refillRate);
-  }
-
-  /**
-   * Wait for tokens to be available.
-   */
-  async function waitForTokens(cost: number): Promise<void> {
-    return new Promise((resolve) => {
-      const check = () => {
-        const waitTime = tryConsume(cost);
-        if (waitTime === 0) {
-          resolve();
-        } else {
-          waitQueue.push({ check, cost });
-          setTimeout(() => {
-            const idx = waitQueue.findIndex((w) => w.check === check);
-            if (idx !== -1) {
-              waitQueue.splice(idx, 1);
-              check();
-            }
-          }, waitTime);
-        }
-      };
-      check();
-    });
-  }
+  const bucket = createTokenBucket(maxTokens, tokensPerSecond);
 
   return {
     async execute<T>(operation: () => T | Promise<T>, cost = 1): Promise<T> {
+      assertCost(cost);
+
       // Reject immediately if cost exceeds maxTokens - can never succeed
       if (cost > maxTokens) {
         throw {
           type: "RATE_LIMIT_EXCEEDED",
           limiterName: name,
-          retryAfterMs: Math.ceil(cost / refillRate),
+          retryAfterMs: bucket.refillMs(cost),
         } as RateLimitExceededError;
       }
 
-      const waitTime = tryConsume(cost);
+      const waitTime = bucket.take(cost);
 
       if (waitTime > 0) {
         if (strategy === "reject") {
@@ -1006,7 +899,7 @@ export function createCostBasedRateLimiter(
           } as RateLimitExceededError;
         }
 
-        await waitForTokens(cost);
+        await bucket.wait(cost);
       }
 
       return operation();
@@ -1016,16 +909,18 @@ export function createCostBasedRateLimiter(
       operation: () => Result<T, E> | AsyncResult<T, E>,
       cost = 1
     ): AsyncResult<T, E | RateLimitExceededError> {
+      assertCost(cost);
+
       // Reject immediately if cost exceeds maxTokens - can never succeed
       if (cost > maxTokens) {
         return err({
           type: "RATE_LIMIT_EXCEEDED",
           limiterName: name,
-          retryAfterMs: Math.ceil(cost / refillRate),
+          retryAfterMs: bucket.refillMs(cost),
         });
       }
 
-      const waitTime = tryConsume(cost);
+      const waitTime = bucket.take(cost);
 
       if (waitTime > 0) {
         if (strategy === "reject") {
@@ -1036,26 +931,23 @@ export function createCostBasedRateLimiter(
           });
         }
 
-        await waitForTokens(cost);
+        await bucket.wait(cost);
       }
 
       return operation();
     },
 
     getStats(): CostBasedRateLimiterStats {
-      refill();
       return {
-        availableTokens: tokens,
+        availableTokens: bucket.available(),
         maxTokens,
         tokensPerSecond,
-        waitingCount: waitQueue.length,
+        waitingCount: bucket.waiting(),
       };
     },
 
     reset(): void {
-      tokens = maxTokens;
-      lastRefill = Date.now();
-      waitQueue.length = 0;
+      bucket.reset();
     },
   };
 }

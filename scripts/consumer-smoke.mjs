@@ -84,7 +84,8 @@ try {
       compilerOptions: {
         target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext',
         strict: true, skipLibCheck: false, noEmit: true,
-        ...(workers ? { lib: ['ES2022'], types: ['@cloudflare/workers-types'] } : {}),
+        // TypeScript 6 loads only the ambient types that a project names.
+        ...(workers ? { lib: ['ES2022'], types: ['@cloudflare/workers-types'] } : { types: ['node'] }),
       }, include: ['*.mts', '*.cts'],
     }));
     run(process.execPath, [compiler, '-p', 'tsconfig.json'], consumer);

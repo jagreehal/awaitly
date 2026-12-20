@@ -3,7 +3,7 @@
  * Uses a lease (TTL) + owner token; release verifies the token.
  */
 
-import type { Db, Collection } from "mongodb";
+import type { ClientSession, Db, Collection } from "mongodb";
 import { randomUUID } from "node:crypto";
 
 export interface MongoLockOptions {
@@ -18,6 +18,8 @@ interface LockDocument {
   _id: string;
   ownerToken: string;
   expiresAt: Date;
+  /** Saves made under the lease */
+  writes?: number;
 }
 
 /**
@@ -34,6 +36,8 @@ export function createMongoLock(
   ): Promise<{ ownerToken: string } | null>;
   release(id: string, ownerToken: string): Promise<void>;
   renew(id: string, ownerToken: string, opts?: { ttlMs?: number }): Promise<boolean>;
+  /** Whether the lease is still the owner's. No other worker can take it until the session's transaction ends. */
+  hold(id: string, ownerToken: string, session: ClientSession): Promise<boolean>;
   ensureLockCollection(): Promise<void>;
 } {
   const lockCollectionName = options.lockCollectionName ?? "workflow_lock";
@@ -52,9 +56,11 @@ export function createMongoLock(
   ): Promise<{ ownerToken: string } | null> {
     const ttlMs = opts?.ttlMs ?? 60_000;
     const ownerToken = randomUUID();
-    const expiresAt = new Date(Date.now() + ttlMs);
 
     await ensureLockCollection();
+
+    // After the look, which can take a while.
+    const expiresAt = new Date(Date.now() + ttlMs);
 
     // Atomic: insert or update only when no doc or doc is expired.
     // When lock exists and is unexpired, filter won't match and upsert
@@ -115,5 +121,12 @@ export function createMongoLock(
     return result.matchedCount > 0;
   }
 
-  return { tryAcquire, release, renew, ensureLockCollection };
+  async function hold(id: string, ownerToken: string, session: ClientSession): Promise<boolean> {
+    // A change, not only a read: that is what makes a worker taking the lease wait for the transaction.
+    const result = await collection.updateOne({ _id: id, ownerToken }, { $inc: { writes: 1 } }, { session });
+
+    return result.matchedCount > 0;
+  }
+
+  return { tryAcquire, release, renew, hold, ensureLockCollection };
 }

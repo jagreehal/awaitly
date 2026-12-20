@@ -624,6 +624,36 @@ describe("Durable Execution", () => {
       expect(result.ok).toBe(true);
     });
 
+    it("resumes a saved keyed migration without asking to migrate it again", async () => {
+      const store = createTestSnapshotStore();
+      const id = "keyed-migration";
+      await store.save(id, {
+        formatVersion: 1,
+        steps: {},
+        execution: { status: "running", lastUpdated: new Date().toISOString() },
+        metadata: { version: 1 },
+      });
+      const options = { id, store, version: 2, idempotencyKey: id };
+
+      await durable.run({}, async () => {
+        throw new Error("interrupted before the next checkpoint");
+      }, {
+        ...options,
+        onVersionMismatch: () => ({
+          migratedSnapshot: {
+            formatVersion: 1,
+            steps: { migrated: { ok: true, value: "converted" } },
+            execution: { status: "running", lastUpdated: new Date().toISOString() },
+          },
+        }),
+      });
+
+      const result = await durable.run({}, ({ step }) =>
+        step("migrated", async () => ok("recomputed")), options);
+
+      expect(result).toMatchObject({ ok: true, value: "converted" });
+    });
+
   });
 
   describe("Concurrent Execution", () => {
@@ -1052,7 +1082,7 @@ describe("Durable Execution", () => {
       await store.save("d1", { formatVersion: 1, steps: {}, execution: { status: "running", lastUpdated: new Date().toISOString() } });
       await store.save("d2", { formatVersion: 1, steps: {}, execution: { status: "running", lastUpdated: new Date().toISOString() } });
 
-      const result = await durable.deleteStates(store, ["d1", "d2"]);
+      const result = await durable.deleteStates(store, ["d1", "d2"], { concurrency: Number.NaN });
       expect(result.deleted).toBe(2);
       expect(await store.load("d1")).toBeNull();
       expect(await store.load("d2")).toBeNull();

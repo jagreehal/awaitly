@@ -5,15 +5,8 @@
  * Workflows automatically checkpoint after each keyed step and can resume from any point.
  */
 
-import {
-  err,
-  type Result,
-  type WorkflowEvent,
-  type RunStep,
-  type ErrorOf,
-  type DeclaredErrors,
-  type UnexpectedError,
-} from "../core";
+import { err } from "../core";
+import type { Result, RunStep, ErrorOf, DeclaredErrors, UnexpectedError } from "../core";
 import {
   createWorkflow,
   createResumeStateCollector,
@@ -23,95 +16,43 @@ import type {
   ErrorsOfDeps,
   WorkflowOptions,
   WorkflowContext,
+  ResumeStateEntry,
   WorkflowCancelledError,
   Workflow,
 } from "../workflow/types";
-import type { StreamStore } from "../streaming/types";
+import { mergeSnapshots, SnapshotFormatError, SnapshotDecodeError, serializeError, serializeThrown } from "../persistence";
+import type { WorkflowSnapshot, StepResult, JSONValue } from "../persistence";
+
+import { isJob, oneAtATime, SAVED_BY, SAVED_FOR, saveOf } from "./checkpoint";
+import { leaseExpired, isLeaseExpired } from "./errors";
 import type {
-  StoreSaveInput,
-  StoreLoadResult,
-} from "../workflow/store-contract";
-import {
-  type SnapshotStore,
-  type WorkflowSnapshot,
-  type StepResult,
-  type JSONValue,
-  mergeSnapshots,
-  assertValidSnapshot,
-  SnapshotFormatError,
-  SnapshotDecodeError,
-  serializeError,
-  serializeThrown,
-} from "../persistence";
+  ConcurrentExecutionError,
+  IdempotencyConflictError,
+  LeaseExpiredError,
+  PersistenceError,
+  VersionMismatchError,
+} from "./errors";
+import { runKey } from "./idempotency";
+import type { RunKey } from "./idempotency";
+import { copyOfInput } from "./json-values";
+import { LeaseLostError, takeLease, withoutLease } from "./lease";
+import { loadCheckpoint } from "./load-checkpoint";
+import { getDefaultStore } from "./memory-store";
+import { runsOn, runToJoin, shareRun } from "./runs";
+import { hasWorkflowLock, reservedIn } from "./store";
+import { followStepOrder } from "./step-order";
+import type { Drift } from "./step-order";
+import type { DurableStore } from "./store";
+import type { DurableOptions, DurableWorkflowEvent } from "./types";
 
 // Re-export for convenience
+export * from "./errors";
+export { createMemorySnapshotStore } from "./memory-store";
+export type { DurableStore, WorkflowLock } from "./store";
+export type { DurableOptions, DurableWorkflowEvent } from "./types";
 export { type SnapshotStore } from "../persistence";
 export { isWorkflowCancelled } from "../workflow";
 export type { WorkflowCancelledError } from "../workflow/types";
-
-// In-memory store for zero-config usage
-let defaultStore: SnapshotStore | undefined;
-
-/**
- * A `SnapshotStore` held in memory, the one `durable.run` uses when no store
- * is given.
- *
- * Exported so it can be driven directly: it backs zero-config development and
- * tests, and it is the store the durable store contract in `awaitly/testing`
- * runs against alongside the database adapters. State lives for the life of
- * the process, so reach for an adapter in production.
- *
- * @example
- * ```typescript
- * const store = createMemorySnapshotStore();
- * await durable.run(deps, fn, { id: 'batch-1', store });
- * ```
- */
-export function createMemorySnapshotStore(): SnapshotStore {
-  const store = new Map<string, { snapshot: WorkflowSnapshot; updatedAt: Date }>();
-
-  return {
-    async save(id: string, snapshot: WorkflowSnapshot): Promise<void> {
-      store.set(id, { snapshot, updatedAt: new Date() });
-    },
-
-    async load(id: string): Promise<WorkflowSnapshot | null> {
-      const entry = store.get(id);
-      return entry?.snapshot ?? null;
-    },
-
-    async delete(id: string): Promise<void> {
-      store.delete(id);
-    },
-
-    async list(options?: { prefix?: string; limit?: number }): Promise<Array<{ id: string; updatedAt: string }>> {
-      const prefix = options?.prefix ?? "";
-      const limit = options?.limit ?? 100;
-      const results: Array<{ id: string; updatedAt: string }> = [];
-
-      for (const [id, entry] of store.entries()) {
-        if (prefix && !id.startsWith(prefix)) continue;
-        results.push({ id, updatedAt: entry.updatedAt.toISOString() });
-        if (results.length >= limit) break;
-      }
-
-      // Sort by updatedAt descending
-      results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      return results;
-    },
-
-    async close(): Promise<void> {
-      // No-op for memory store
-    },
-  };
-}
-
-function getDefaultStore(): SnapshotStore {
-  if (defaultStore === undefined) {
-    defaultStore = createMemorySnapshotStore();
-  }
-  return defaultStore;
-}
 
 // =============================================================================
 // Durable Execution Types
@@ -120,11 +61,9 @@ function getDefaultStore(): SnapshotStore {
 /**
  * Build the PersistenceError surfaced to callers for a shape drift.
  */
-function shapeDriftError(
-  workflowId: string,
-  drift: { index: number; expected: string; actual: string }
-): PersistenceError {
+function shapeDriftError(workflowId: string, drift: Drift): PersistenceError {
   const cause = new WorkflowShapeDriftError(workflowId, drift);
+
   return {
     type: "PERSISTENCE_ERROR",
     operation: "load",
@@ -169,414 +108,6 @@ export class WorkflowShapeDriftError extends Error {
 }
 
 /**
- * Error returned when workflow cannot resume due to version mismatch.
- * Indicates the stored state was created with a different workflow version.
- * Fail-fast contract: bump version when you change step keys, order, or outputs.
- */
-export type VersionMismatchError = {
-  type: "VERSION_MISMATCH";
-  /** Workflow execution ID */
-  workflowId: string;
-  /** Version stored in persisted state */
-  storedVersion: number;
-  /** Version requested by this run */
-  requestedVersion: number;
-  /** Guidance message with suggested actions */
-  message: string;
-  /** Use requestedVersion. */
-  currentVersion?: number;
-};
-
-/**
- * Error returned when workflow execution is rejected due to concurrent run.
- */
-export type ConcurrentExecutionError = {
-  type: "CONCURRENT_EXECUTION";
-  /** The workflow ID that is already running */
-  workflowId: string;
-  /** Guidance message */
-  message: string;
-  /**
-   * Distinguishes in-process (activeWorkflows) from cross-process (lock held).
-   * Enables debuggability and branching without parsing the message.
-   */
-  reason?: "in-process" | "cross-process";
-};
-
-/**
- * Error returned when a persistence store operation fails.
- */
-export type PersistenceError = {
-  type: "PERSISTENCE_ERROR";
-  /** The operation that failed */
-  operation: "load" | "save" | "delete";
-  /** The workflow ID */
-  workflowId: string;
-  /** The underlying error */
-  cause: unknown;
-  /** Guidance message */
-  message: string;
-};
-
-/**
- * Type guard to check if an error is a VersionMismatchError.
- */
-export function isVersionMismatch(error: unknown): error is VersionMismatchError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as VersionMismatchError).type === "VERSION_MISMATCH"
-  );
-}
-
-/**
- * Type guard to check if an error is a ConcurrentExecutionError.
- */
-export function isConcurrentExecution(error: unknown): error is ConcurrentExecutionError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as ConcurrentExecutionError).type === "CONCURRENT_EXECUTION"
-  );
-}
-
-/**
- * Type guard to check if an error is a PersistenceError.
- */
-export function isPersistenceError(error: unknown): error is PersistenceError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as PersistenceError).type === "PERSISTENCE_ERROR"
-  );
-}
-
-/**
- * Error returned when a workflow's lease expires mid-execution.
- * Indicates the lock was lost and another process may have reclaimed the workflow.
- */
-export type LeaseExpiredError = {
-  type: "LEASE_EXPIRED";
-  /** The workflow ID whose lease expired */
-  workflowId: string;
-  /** Guidance message */
-  message: string;
-};
-
-/**
- * Type guard to check if an error is a LeaseExpiredError.
- */
-export function isLeaseExpired(error: unknown): error is LeaseExpiredError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as LeaseExpiredError).type === "LEASE_EXPIRED"
-  );
-}
-
-/**
- * Error returned when an idempotency key is reused with different input.
- */
-export type IdempotencyConflictError = {
-  type: "IDEMPOTENCY_CONFLICT";
-  idempotencyKey: string;
-  workflowId: string;
-  message: string;
-};
-
-export function isIdempotencyConflict(error: unknown): error is IdempotencyConflictError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as IdempotencyConflictError).type === "IDEMPOTENCY_CONFLICT"
-  );
-}
-
-/**
- * Optional cross-process lock interface.
- * When a store implements this, durable.run uses it to ensure only one process
- * runs a given workflow ID at a time (when allowConcurrent is false).
- *
- * Uses a lease (TTL) + owner token so a crashed worker does not wedge a workflow
- * indefinitely. Release must verify the owner token so one process never
- * unlocks another's lease.
- *
- * Mid-run lock loss (e.g. lease expires during a long workflow) is handled
- * adapter-side; core assumes the lock is held until release in finally.
- * Adapters may implement heartbeats/renewal.
- */
-export interface WorkflowLock {
-  /**
-   * Try to acquire a lease for the workflow ID.
-   * @param id - Workflow execution ID
-   * @param options - Optional TTL for the lease (adapter default if omitted)
-   * @returns Owner token if acquired, null if already held by another
-   */
-  tryAcquire(
-    id: string,
-    options?: { ttlMs?: number }
-  ): Promise<{ ownerToken: string } | null>;
-
-  /**
-   * Release the lease. Must verify owner token; no-op or ignore if token
-   * does not match (e.g. lease already expired or taken by another).
-   */
-  release(id: string, ownerToken: string): Promise<void>;
-
-  /**
-   * Extend the lease for an already-held lock.
-   * Returns true if renewed, false if lost.
-   * Optional — when not implemented, no heartbeat runs.
-   */
-  renew?(id: string, ownerToken: string, options?: { ttlMs?: number }): Promise<boolean>;
-}
-
-/**
- * Check if a store implements the optional WorkflowLock interface.
- */
-function hasWorkflowLock<S extends SnapshotStore | DurableStore>(
-  store: S
-): store is S & WorkflowLock {
-  return (
-    typeof (store as S & WorkflowLock).tryAcquire === "function" &&
-    typeof (store as S & WorkflowLock).release === "function"
-  );
-}
-
-/**
- * Options for durable workflow execution.
- */
-export interface DurableOptions<
-  C = void,
-  Errs extends readonly string[] = readonly string[]
-> {
-  /**
-   * Errors this run can produce beyond the ones inferred from its deps.
-   *
-   * Same contract as `createWorkflow`'s `errors`: each entry joins the run's
-   * error union, so a `step.try(id, fn, { error: { type: "X" } })` whose error no dep
-   * declares type-checks once `"X"` is listed here, and the analyzer validates
-   * the declared list against the computed one.
-   *
-   * Reach for it to put a system error into the static union too — a stream
-   * read failure arrives as a typed value either way, but declaring it lets a
-   * boundary `switch` stay exhaustive:
-   *
-   * ```typescript
-   * await durable.run(deps, fn, {
-   *   id: `import-${jobId}`,
-   *   streamStore,
-   *   errors: ["STREAM_READ_ERROR"],
-   * });
-   * ```
-   *
-   * No `as const` needed — the option is a `const` type parameter.
-   */
-  errors?: Errs;
-
-  /**
-   * Unique workflow execution ID.
-   * Used as the key for state persistence.
-   *
-   * @example 'order-checkout-123', 'user-onboarding-abc'
-   */
-  id: string;
-
-  /**
-   * Snapshot store for persistence. Optional. When omitted, an in-memory store is used (per process).
-   * Same-process resume/retry works; state is lost on restart. Override with postgres/mongo/libsql for persistence.
-   *
-   * @example
-   * ```typescript
-   * // Zero-config: uses in-memory store (per process)
-   * await durable.run(deps, fn, { id: 'my-id' });
-   *
-   * // Override: pass a store for persistence across restarts
-   * import { postgres } from 'awaitly-postgres';
-   * const store = postgres('postgresql://localhost/mydb');
-   * await durable.run(deps, fn, { id: 'my-id', store });
-   * ```
-   */
-  store?: SnapshotStore | DurableStore | undefined;
-
-  /**
-   * Workflow logic version.
-   * If stored state has a different version, workflow will reject resume with VersionMismatchError
-   * unless onVersionMismatch is used to clear or migrate.
-   *
-   * Bump when you change step outputs in a way old checkpoints can't satisfy.
-   *
-   * Reordering or renaming steps does NOT need a manual bump: the snapshot
-   * records the executed step order and a drifted resume is rejected with
-   * {@link WorkflowShapeDriftError} before any stored value is read.
-   *
-   * @default 1
-   */
-  version?: number | undefined;
-
-  /**
-   * When stored state version differs from requested version, either throw (default), clear state and run from scratch, or supply migrated snapshot.
-   * Use for migration or one-off clear without wrapping durable.run.
-   *
-   * @default 'throw'
-   */
-  onVersionMismatch?: (ctx: {
-    id: string;
-    storedVersion: number;
-    requestedVersion: number;
-  }) => "throw" | "clear" | { migratedSnapshot: WorkflowSnapshot } | Promise<"throw" | "clear" | { migratedSnapshot: WorkflowSnapshot }>;
-
-  /**
-   * Allow concurrent executions with the same workflow ID.
-   * When `false` (default), a second run with the same ID will be rejected while one is active.
-   *
-   * @default false
-   */
-  allowConcurrent?: boolean | undefined;
-
-  /**
-   * Which failed steps a resume is allowed to restore from the snapshot.
-   *
-   * A step that failed by *throwing* recorded a crash, not a verdict — the
-   * worker died, the socket dropped, the process was killed. Restoring it
-   * replays that crash on every resume and the workflow can never move on. A
-   * step that failed with a typed `err` did reach a decision (`DECLINED`,
-   * `VALIDATION_FAILED`), and re-running it would just fail the same way.
-   *
-   * - `'crashed'` (default): retry thrown failures, keep typed errors decided.
-   * - `'all'`: restore every failed step, including crashes.
-   *
-   * @default 'crashed'
-   */
-  resumeFailedSteps?: "crashed" | "all" | undefined;
-
-  /**
-   * Lease TTL in milliseconds for cross-process locking.
-   * Only used when the store implements WorkflowLock and allowConcurrent is false.
-   * A crashed worker's lease expires after this duration so the workflow can be picked up again.
-   *
-   * @default 60000 (1 minute)
-   */
-  lockTtlMs?: number | undefined;
-
-  /**
-   * Heartbeat interval for lease renewal (ms).
-   * Only active when store implements WorkflowLock with renew().
-   * @default lockTtlMs / 3
-   */
-  heartbeatIntervalMs?: number | undefined;
-
-  /**
-   * Whether to abort the workflow when lease is lost mid-execution.
-   * @default true
-   */
-  abortOnLeaseLoss?: boolean | undefined;
-
-  /**
-   * Metadata to store alongside workflow state.
-   * Useful for debugging, auditing, or filtering workflows.
-   *
-   * @example { userId: 'user-123', source: 'api' }
-   */
-  metadata?: Record<string, unknown> | undefined;
-
-  /**
-   * External AbortSignal for workflow-level cancellation.
-   * Cancellation persists state up to the last completed step.
-   */
-  signal?: AbortSignal | undefined;
-
-  /**
-   * Create per-run context for event correlation.
-   */
-  createContext?: (() => C) | undefined;
-
-  /**
-   * Unified event stream for workflow and step lifecycle.
-   * Includes durable-specific events: `persist_success` and `persist_error`.
-   */
-  onEvent?: ((event: DurableWorkflowEvent<unknown, C>, ctx: C) => void) | undefined;
-
-  /**
-   * Handler for expected and unexpected errors.
-   */
-  onError?: ((error: unknown, stepName?: string, ctx?: C) => void) | undefined;
-
-  /**
-   * Idempotency key for deduplication.
-   * If provided and a completed workflow with this key exists in the store,
-   * the stored result is returned without re-execution.
-   * If the stored input differs, an IdempotencyConflictError is returned.
-   */
-  idempotencyKey?: string | undefined;
-
-  /**
-   * Workflow input for idempotency conflict detection.
-   * When idempotencyKey is set, this is compared against stored input.
-   * Must be JSON-serializable.
-   */
-  input?: unknown;
-
-  /**
-   * Stream store backing `step.getReadable()` / `step.getWritable()`.
-   *
-   * Durable execution and streaming compose: without this, a durable run had
-   * no way to open a stream, so "resume a long pipeline" and "stream its
-   * items" could not be expressed in one call.
-   *
-   * @example
-   * ```typescript
-   * const result = await durable.run(deps, fn, {
-   *   id: `import-${jobId}`,
-   *   store,
-   *   streamStore: createMemoryStreamStore(),
-   * });
-   * ```
-   */
-  streamStore?: StreamStore | undefined;
-}
-
-/**
- * Extended workflow event type that includes durable-specific events.
- * E is the deps error type - the full error type includes E | UnexpectedError.
- */
-export type DurableWorkflowEvent<E, C = void> =
-  | WorkflowEvent<E | UnexpectedError, C>
-  | {
-      type: "persist_success";
-      workflowId: string;
-      stepKey: string;
-      ts: number;
-      context?: C;
-    }
-  | {
-      type: "persist_error";
-      workflowId: string;
-      stepKey: string;
-      error: unknown;
-      ts: number;
-      context?: C;
-    };
-
-/**
- * The persistence contract `durable.run` accepts.
- *
- * Wider than `SnapshotStore`: the shipped adapters (awaitly-mongo,
- * awaitly-postgres, awaitly-libsql) save a snapshot *or* a ResumeState and
- * load either, which is what their doc comments have always promised. Typing
- * the option narrowly made every adapter need a cast at the call site.
- *
- * `durable.run` itself only ever writes snapshots. A value loaded under a
- * durable id that is not a snapshot is rejected by snapshot validation rather
- * than silently discarded, so a colliding id fails loudly instead of starting
- * the workflow over.
- */
-export type DurableStore = Omit<SnapshotStore, "save" | "load"> & {
-  save(id: string, state: StoreSaveInput): Promise<void>;
-  load(id: string): Promise<StoreLoadResult>;
-};
-
-/**
  * Options for bulk delete of workflow state.
  */
 export interface DeleteStatesOptions {
@@ -602,52 +133,512 @@ export interface DeleteStatesResult {
   errors?: Array<{ id: string; error: unknown }>;
 }
 
-// Track active workflow executions for concurrency control
-const activeWorkflows = new Set<string>();
-// Track in-flight idempotency key executions so concurrent in-process callers
-// can await the first execution's result instead of racing through the store load.
-const pendingIdempotencyRuns = new Map<string, Promise<unknown>>();
+/** A step's result as a checkpoint has it. */
+function savedStep({ result, meta }: ResumeStateEntry): StepResult {
+  if (result.ok) {
+    return { ok: true, value: copyOfInput(result.value) as JSONValue };
+  }
 
-/**
- * Remove the failed steps a resume must not restore.
- *
- * `metadata.stepOrder` and `metadata.stepArgs` are positionally paired and feed
- * shape-drift detection, so they lose the same entries as `steps`.
- */
-function pruneFailedSteps(
-  snapshot: WorkflowSnapshot,
-  policy: "crashed" | "all"
-): WorkflowSnapshot {
-  if (policy === "all" || !snapshot.steps) return snapshot;
-
-  const dropped = new Set(
-    Object.entries(snapshot.steps)
-      .filter(([, step]) => step.ok === false && step.meta?.origin === "throw")
-      .map(([key]) => key)
-  );
-  if (dropped.size === 0) return snapshot;
-
-  const order = Array.isArray(snapshot.metadata?.stepOrder)
-    ? (snapshot.metadata.stepOrder as string[])
-    : undefined;
-  const args = Array.isArray(snapshot.metadata?.stepArgs)
-    ? (snapshot.metadata.stepArgs as Array<string | null>)
-    : undefined;
-  const kept = (order ?? [])
-    .map((key, index) => ({ key, arg: args?.[index] ?? null }))
-    .filter((entry) => !dropped.has(entry.key));
+  const { cause, error } = result;
 
   return {
-    ...snapshot,
-    steps: Object.fromEntries(
-      Object.entries(snapshot.steps).filter(([key]) => !dropped.has(key))
-    ),
-    metadata: {
-      ...snapshot.metadata,
-      ...(order ? { stepOrder: kept.map((entry) => entry.key) } : {}),
-      ...(args ? { stepArgs: kept.map((entry) => entry.arg) } : {}),
-    },
+    ok: false,
+    error: copyOfInput(error) as JSONValue,
+    cause: cause instanceof Error ? serializeError(cause) : serializeThrown(cause),
+    meta: { origin: meta?.origin === "throw" ? "throw" : "result" },
   };
+}
+
+type RunResult<T, E> = Result<
+  T,
+  | E
+  | UnexpectedError
+  | WorkflowCancelledError
+  | VersionMismatchError
+  | ConcurrentExecutionError
+  | PersistenceError
+  | LeaseExpiredError
+  | IdempotencyConflictError
+>;
+
+/** What `durable.run` works out before a run. */
+interface RunSetup<R, C, Errs extends ReadonlyArray<string>> {
+  options: DurableOptions<C, Errs>;
+  store: DurableStore;
+  /** How many runs each id has in this process */
+  active: Map<string, number>;
+  key?: RunKey<R>;
+}
+
+/** One run of a workflow. `durable.run` shares its result between callers with the same idempotency key. */
+async function runOnce<
+  const Deps extends Readonly<Record<string, AnyResultFn>>,
+  T,
+  C,
+  const Errs extends ReadonlyArray<string>
+>(
+  deps: Deps,
+  fn: (context: {
+    step: RunStep<ErrorsOfDeps<Deps> | DeclaredErrors<Errs>>;
+    deps: Deps;
+    ctx: WorkflowContext<C>;
+  }) => T | Promise<T>,
+  { options, store, active, key }: RunSetup<Result<T, ErrorsOfDeps<Deps>>, C, Errs>
+): Promise<RunResult<T, ErrorsOfDeps<Deps> | DeclaredErrors<Errs>>> {
+  const {
+    id,
+    version = 1,
+    allowConcurrent = false,
+    lockTtlMs = 60_000,
+    heartbeatIntervalMs: heartbeatMs = Math.floor(lockTtlMs / 3),
+    abortOnLeaseLoss = true,
+    metadata,
+    signal,
+    createContext,
+    onEvent,
+    onError,
+    onVersionMismatch,
+    streamStore,
+    errors,
+    resumeFailedSteps = "crashed",
+  } = options;
+
+  if (key) {
+    const answer = await key.answer();
+
+    if (answer) {
+      return answer;
+    }
+  }
+
+  if (!allowConcurrent && active.has(id)) {
+    return err({
+      type: "CONCURRENT_EXECUTION",
+      workflowId: id,
+      message: `Workflow '${id}' is already running. Set allowConcurrent: true to allow parallel executions.`,
+      reason: "in-process",
+    });
+  }
+
+  const { lateSaves } = runsOn(store);
+
+  let lease = withoutLease(store);
+  /** The result another worker saved under this key after this run's lease ran out. It stands. */
+  let savedElsewhere: Result<T, ErrorsOfDeps<Deps>> | undefined;
+  const runId = crypto.randomUUID();
+  /** The checkpoint that this run started from, and those it has saved since. Any other is another worker's. */
+  const ownSaves = new Set([saveOf(null)]);
+  const inTurn = oneAtATime();
+  let phase: "running" | "failed" | "completed" = "running";
+  const isLeased = !allowConcurrent && hasWorkflowLock(store);
+
+  if (isLeased) {
+    await lateSaves.get(id);
+
+    try {
+      const taken = await takeLease(store, {
+        id,
+        key: key?.name,
+        ttlMs: lockTtlMs,
+        heartbeatMs,
+        isStillNeeded: async () => {
+          savedElsewhere = await key?.savedResult();
+          const stored = await store.load(id);
+
+          return savedElsewhere === undefined && ownSaves.has(saveOf(stored));
+        },
+      });
+
+      if (!taken) {
+        return err({
+          type: "CONCURRENT_EXECUTION",
+          workflowId: id,
+          message: `Workflow '${id}' is already running (lease held by another process). Set allowConcurrent: true to allow parallel executions.`,
+          reason: "cross-process",
+        });
+      }
+
+      lease = taken;
+    } catch (lockError) {
+      return err({
+        type: "PERSISTENCE_ERROR",
+        operation: "load",
+        workflowId: id,
+        cause: lockError,
+        message: `Failed to acquire lock for workflow '${id}': ${lockError instanceof Error ? lockError.message : String(lockError)}`,
+      });
+    }
+  }
+
+  active.set(id, (active.get(id) ?? 0) + 1);
+
+  const claim = key?.claim(lease, heartbeatMs);
+
+  try {
+    // Only now: a run that is turned away must not leave a marker.
+    const answer = await claim?.start();
+
+    if (answer) {
+      return answer;
+    }
+
+    ownSaves.clear();
+    const loaded = await loadCheckpoint({ id, version, resumeFailedSteps, onVersionMismatch, store, lease, runId, key: key?.name, ownSaves });
+
+    if (!loaded.ok) {
+      return loaded;
+    }
+
+    const existingSnapshot = loaded.value;
+    const [startedFrom] = ownSaves;
+
+    // Loading can have outlasted the lease, and then another worker can have done the work already.
+    await lease.renew();
+
+    if (lease.isOver()) {
+      return leaseExpired(id);
+    }
+
+    /** What steps in this run may fail with: deps errors plus anything declared via `errors`. */
+    type E = ErrorsOfDeps<Deps> | DeclaredErrors<Errs>;
+
+    const emitDurableEvent = (event: DurableWorkflowEvent<E, C>, ctx: C): void => {
+      if (onEvent) {
+        onEvent(event, ctx);
+      }
+    };
+
+    // Collect step results via onEvent for snapshot building
+    const resumeCollector = createResumeStateCollector();
+
+    const stepOrder = followStepOrder(existingSnapshot);
+    const leaseSignal = abortOnLeaseLoss ? lease.signal : undefined;
+
+    /** Each finished step as it was then: the workflow gets the value itself, and can change it. */
+    const asFinished = new WeakMap<ResumeStateEntry, StepResult>();
+
+    const finished = (entry: ResumeStateEntry): StepResult => {
+      const step = asFinished.get(entry) ?? savedStep(entry);
+      asFinished.set(entry, step);
+
+      return step;
+    };
+
+    /** Whether this run's checkpoint is still there for a retry. With nothing stored, one can have completed. A failed job is an engine's, which has put it away. */
+    const isLeftBehind = (stored: Parameters<typeof saveOf>[0]): boolean =>
+      stored !== null && !lease.isLost() && !active.has(id) && ownSaves.has(saveOf(stored)) && !isJob(stored);
+
+    /** Save what a step did after its run failed, for the next run, unless another one has gone on from there. */
+    const saveLate = async (snapshot: WorkflowSnapshot): Promise<void> => {
+      const late = isLeased
+        ? await takeLease(store, { id, key: key?.name, ttlMs: lockTtlMs, heartbeatMs, isStillNeeded: () => Promise.resolve(true) })
+        : withoutLease(store);
+
+      if (!late) {
+        throw new LeaseLostError(id);
+      }
+
+      try {
+        const stored = await store.load(id);
+
+        if (!isLeftBehind(stored)) {
+          throw new LeaseLostError(id);
+        }
+
+        await late.write(id, snapshot);
+      } finally {
+        await late.release();
+      }
+    };
+
+    const saveAfterFailure = async (snapshot: WorkflowSnapshot): Promise<void> => {
+      const saving = saveLate(snapshot);
+      lateSaves.set(id, saving.catch(() => {}));
+
+      try {
+        await saving;
+      } finally {
+        lateSaves.delete(id);
+      }
+    };
+
+    // Build workflow options with proper types (U = UnexpectedError by default)
+    const workflowOptions: WorkflowOptions<E, UnexpectedError, C, Errs> = {
+      // Declared errors reach the analyzer and the union alike.
+      ...(errors ? { errors } : {}),
+      // Restore from existing snapshot
+      // A copy, as the workflow can change the values it gets, and the next checkpoint has them again
+      snapshot: existingSnapshot && { ...existingSnapshot, steps: copyOfInput(existingSnapshot.steps) },
+
+      // Persist after each keyed step
+      onAfterStep: (stepKey, _result, wfId, ctx) => inTurn(async () => {
+        // Its state goes, so a step that lost a race must not bring it back.
+        if (phase === "completed") {
+          return;
+        }
+
+        try {
+          // Build a snapshot from collected step results
+          const collectedState = resumeCollector.getResumeState();
+          // Not set on an object, as a step can be called `__proto__`.
+          const steps = new Map<string, StepResult>();
+
+          for (const [key, entry] of collectedState.steps) {
+            steps.set(key, finished(entry));
+          }
+
+          const currentSnapshot: WorkflowSnapshot = {
+            formatVersion: 1,
+            workflowName: id,
+            steps: Object.fromEntries(steps),
+            execution: {
+              status: "running",
+              lastUpdated: new Date().toISOString(),
+              currentStepId: stepKey,
+            },
+            metadata: {
+              ...existingSnapshot?.metadata,
+              ...metadata,
+              version,
+              [SAVED_BY]: runId,
+              [SAVED_FOR]: key?.name,
+              lastStepKey: stepKey,
+              ...stepOrder.record(),
+            },
+          };
+
+          // If we have an existing snapshot, merge it with the current one
+          // This preserves steps from previous runs
+          let snapshotToSave = existingSnapshot
+            ? mergeSnapshots(existingSnapshot, currentSnapshot)
+            : currentSnapshot;
+
+          // Clear stale warnings for steps that were re-executed in this run
+          if (snapshotToSave.warnings && snapshotToSave.warnings.length > 0) {
+            const currentStepKeys = new Set(Object.keys(currentSnapshot.steps));
+
+            const filtered = snapshotToSave.warnings.filter(
+              w => !currentStepKeys.has(w.stepId)
+            );
+
+            snapshotToSave = {
+              ...snapshotToSave,
+              warnings: filtered.length > 0 ? filtered : undefined,
+            };
+          }
+
+          if (phase === "running" && !(await lease.mayWrite())) {
+            throw new LeaseLostError(id);
+          }
+
+          // Before the write: one that fails can still have landed.
+          const save = phase === "running" ? lease.write(id, snapshotToSave) : saveAfterFailure(snapshotToSave);
+          ownSaves.add(saveOf(snapshotToSave));
+          await save;
+          // With a checkpoint saved, none at all means that another worker finished the run.
+          ownSaves.delete(saveOf(null));
+
+          emitDurableEvent(
+            {
+              type: "persist_success",
+              workflowId: wfId,
+              stepKey,
+              ts: Date.now(),
+              context: ctx,
+            },
+            ctx
+          );
+        } catch (persistError) {
+          // Reported, and the workflow goes on.
+          emitDurableEvent(
+            {
+              type: "persist_error",
+              workflowId: wfId,
+              stepKey,
+              error: persistError,
+              ts: Date.now(),
+              context: ctx,
+            },
+            ctx
+          );
+        }
+      }),
+
+      // Forward events and collect step results for snapshot building.
+      onEvent: (event, ctx) => {
+        resumeCollector.handleEvent(event);
+
+        if (event.type === "step_complete" || event.type === "step_cache_hit") {
+          stepOrder.settled(event.stepKey);
+        }
+
+        emitDurableEvent(event, ctx);
+      },
+
+      async onBeforeStep(stepKey, _wfId, _ctx, info) {
+        // A retry can be doing the rest by now.
+        if (phase === "failed") {
+          throw new Error(`Workflow '${id}' has failed already, so its step '${stepKey}' did not start.`);
+        }
+
+        const drift = stepOrder.check(stepKey, info.argsFingerprint ?? null);
+
+        if (drift) {
+          throw new WorkflowShapeDriftError(id, drift);
+        }
+
+        // A busy process can be past the end of its lease before its heartbeat runs, and then the step can be another worker's.
+        if (abortOnLeaseLoss && lease.hasEnded()) {
+          await lease.renew();
+
+          if (lease.isLost()) {
+            throw new LeaseLostError(id);
+          }
+        }
+      },
+
+      onError,
+      streamStore,
+      signal: leaseSignal && signal ? AbortSignal.any([signal, leaseSignal]) : leaseSignal ?? signal,
+      createContext,
+    };
+
+    // Create workflow instance (U = UnexpectedError by default)
+    let workflowInstance: Workflow<E, UnexpectedError, Deps, C>;
+
+    try {
+      // E is passed explicitly: the overload's default writes the deps error
+      // union inline (for readable hovers), which does not unify with the
+      // `ErrorsOfDeps<Deps>` alias while Deps is still generic here.
+      workflowInstance = createWorkflow<Deps, UnexpectedError, C, E, Errs>(id, deps, workflowOptions);
+    } catch (createError) {
+      if (createError instanceof SnapshotFormatError) {
+        const error: PersistenceError = {
+          type: "PERSISTENCE_ERROR",
+          operation: "load",
+          workflowId: id,
+          cause: createError,
+          message: `Invalid snapshot format for workflow '${id}': ${createError.message}`,
+        };
+
+        return err(error);
+      }
+
+      throw createError;
+    }
+
+    // Execute workflow (snapshot validation may throw SnapshotFormatError at run time)
+    let result: Result<T, E | UnexpectedError | PersistenceError>;
+
+    try {
+      result = await workflowInstance!.run(fn);
+    } catch (runError) {
+      if (runError instanceof SnapshotFormatError || runError instanceof SnapshotDecodeError) {
+        const error: PersistenceError = {
+          type: "PERSISTENCE_ERROR",
+          operation: "load",
+          workflowId: id,
+          cause: runError,
+          message: `Invalid snapshot format for workflow '${id}': ${runError.message}`,
+        };
+
+        return err(error);
+      }
+
+      throw runError;
+    }
+
+    const drift = stepOrder.drift();
+
+    if (drift) {
+      // Nothing has read a stored value that is another step's. The checkpoint stays as it was.
+      return err(shapeDriftError(id, drift));
+    }
+
+    // On error/cancellation: state remains for resume
+    if (!result.ok) {
+      return abortOnLeaseLoss && lease.isLost() ? leaseExpired(id) : result;
+    }
+
+    phase = "completed";
+    // For a save on its way: what is written next has to stay.
+    await inTurn(() => Promise.resolve());
+
+    // A blocked process misses its heartbeats, so ask once more before the final writes.
+    await lease.renew();
+
+    if (lease.isLost()) {
+      // The key has a lease of its own. While this run has that one, the work is done and its result stands.
+      const saved = await claim?.finish(result, { savedBy: runId, startedFrom });
+
+      return saved?.isSaved === true || !abortOnLeaseLoss ? result : leaseExpired(id);
+    }
+
+    const mayWrite = await lease.mayWrite();
+
+    if (savedElsewhere) {
+      return savedElsewhere;
+    }
+
+    // The state is another worker's by now.
+    if (!mayWrite) {
+      return result;
+    }
+
+    if (claim) {
+      // The record goes first: after a crash in between, it answers instead of the workflow running again.
+      const { isSaved, error } = await claim.finish(result, { savedBy: runId, startedFrom });
+
+      if (error && (abortOnLeaseLoss || !isLeaseExpired(error))) {
+        return err(error);
+      }
+
+      // Saving the record can have outlasted the lease, and then the checkpoints can be another worker's.
+      await lease.renew();
+
+      if (!isSaved || lease.isOver()) {
+        return result;
+      }
+    }
+
+    try {
+      await lease.write(id, null);
+    } catch (deleteError) {
+      if (!(deleteError instanceof LeaseLostError)) {
+        return err({
+          type: "PERSISTENCE_ERROR",
+          operation: "delete",
+          workflowId: id,
+          cause: deleteError,
+          message: `Failed to delete state for workflow '${id}': ${deleteError instanceof Error ? deleteError.message : String(deleteError)}`,
+        });
+      }
+
+      // With a key, the result is saved, and it stands.
+      if (!claim && abortOnLeaseLoss) {
+        return leaseExpired(id);
+      }
+    }
+
+    return result;
+  } finally {
+    // After the saves on their way. Steps that still run wait with theirs until this is done.
+    await inTurn(async () => {
+      phase = phase === "completed" ? phase : "failed";
+      // First, so that whoever was waiting for this run can retry it.
+      await claim?.end();
+
+      const othersActive = (active.get(id) ?? 1) - 1;
+
+      if (othersActive > 0) {
+        active.set(id, othersActive);
+      } else {
+        active.delete(id);
+      }
+
+      await lease.release();
+    });
+  }
 }
 
 /**
@@ -686,7 +677,7 @@ export const durable = {
    *
    * @example
    * ```typescript
-   * import { durable } from 'awaitly/durable';
+   * import { durable } from "awaitly/durable";
    *
    * // Zero-config: uses in-memory store (per process)
    * const result = await durable.run(
@@ -701,7 +692,7 @@ export const durable = {
    * );
    *
    * // Persistence across restarts: pass a store adapter
-   * import { postgres } from 'awaitly-postgres'; // or awaitly-mongo, awaitly-libsql
+   * import { postgres } from "awaitly-postgres"; // or awaitly-mongo, awaitly-libsql
    * const store = postgres(process.env.DATABASE_URL);
    * await durable.run(deps, fn, { id: 'checkout-123', store });
    *
@@ -718,7 +709,7 @@ export const durable = {
     C = void,
     // `const` so `errors: ["X"]` stays a literal without `as const`; the empty
     // tuple default means an omitted `errors` widens the union by `never`.
-    const Errs extends readonly string[] = readonly []
+    const Errs extends ReadonlyArray<string> = readonly []
   >(
     deps: Deps,
     fn: (
@@ -748,618 +739,77 @@ export const durable = {
       | IdempotencyConflictError
     >
   > {
-    const {
-      id,
-      store: storeOption,
-      version = 1,
-      allowConcurrent = false,
-      lockTtlMs = 60_000,
-      heartbeatIntervalMs,
-      abortOnLeaseLoss,
-      metadata,
-      signal,
-      createContext,
-      onEvent,
-      onError,
-      onVersionMismatch,
-      idempotencyKey,
-      input,
-      streamStore,
-      errors,
-      resumeFailedSteps = "crashed",
-    } = options;
+    const store = options.store ?? getDefaultStore();
+    const { ids: active } = runsOn(store);
+    const { id, idempotencyKey, input, allowConcurrent = false, lockTtlMs: ttlMs = 60_000 } = options;
 
-    const effectiveStore = storeOption ?? getDefaultStore();
+    const reserved = reservedIn(id);
 
-    // Idempotency check — before concurrency and lock
-    // resolveIdempotencyRun is set when this caller wins the in-process race
-    // and must be resolved in the finally block so waiters get the result.
-    let resolveIdempotencyRun: ((v: unknown) => void) | undefined;
-    if (idempotencyKey) {
-      const idemId = `idem:${idempotencyKey}`;
-
-      // In-process dedup (synchronous check — prevents TOCTOU race between concurrent async loads)
-      const pending = pendingIdempotencyRuns.get(idemId);
-      if (pending) {
-        return (await pending) as Result<T, ErrorsOfDeps<Deps> | UnexpectedError | WorkflowCancelledError | VersionMismatchError | ConcurrentExecutionError | PersistenceError | LeaseExpiredError | IdempotencyConflictError>;
-      }
-
-      // Register ourselves synchronously before any async work
-      pendingIdempotencyRuns.set(idemId, new Promise<unknown>((r) => { resolveIdempotencyRun = r; }));
-
-      try {
-        const idemSnapshot = (await effectiveStore.load(idemId)) as WorkflowSnapshot | null;
-        if (idemSnapshot) {
-          // Check for input conflict
-          if (input !== undefined && idemSnapshot.metadata?.input !== undefined) {
-            const storedInput = JSON.stringify(idemSnapshot.metadata.input);
-            const currentInput = JSON.stringify(input);
-            if (storedInput !== currentInput) {
-              const result = err({
-                type: "IDEMPOTENCY_CONFLICT" as const,
-                idempotencyKey,
-                workflowId: id,
-                message: `Idempotency key '${idempotencyKey}' already used with different input for workflow '${id}'.`,
-              });
-              resolveIdempotencyRun!(result);
-              pendingIdempotencyRuns.delete(idemId);
-              resolveIdempotencyRun = undefined;
-              return result;
-            }
-          }
-
-          // If completed with a stored result, return it
-          if (idemSnapshot.execution.status === "completed" && idemSnapshot.metadata?.finalResult !== undefined) {
-            // Return the stored result directly
-            const result = idemSnapshot.metadata.finalResult as Result<T, ErrorsOfDeps<Deps> | UnexpectedError | WorkflowCancelledError | VersionMismatchError | ConcurrentExecutionError | PersistenceError | LeaseExpiredError | IdempotencyConflictError>;
-            resolveIdempotencyRun!(result);
-            pendingIdempotencyRuns.delete(idemId);
-            resolveIdempotencyRun = undefined;
-            return result;
-          }
-
-          // If still running, treat as concurrent
-          if (idemSnapshot.execution.status === "running") {
-            const result = err({
-              type: "CONCURRENT_EXECUTION" as const,
-              workflowId: id,
-              message: `Workflow '${id}' with idempotency key '${idempotencyKey}' is already running.`,
-              reason: "cross-process" as const,
-            });
-            resolveIdempotencyRun!(result);
-            pendingIdempotencyRuns.delete(idemId);
-            resolveIdempotencyRun = undefined;
-            return result;
-          }
-        }
-      } catch {
-        // If we can't check idempotency, continue with normal execution
-        // (don't block on idempotency check failure)
-      }
-
-      // Save "running" marker for cross-process safety
-      try {
-        await effectiveStore.save(idemId, {
-          formatVersion: 1,
-          steps: {},
-          execution: {
-            status: "running",
-            lastUpdated: new Date().toISOString(),
-          },
-          metadata: {
-            workflowId: id,
-            idempotencyKey,
-            input: input as JSONValue,
-          },
-        } satisfies WorkflowSnapshot);
-      } catch {
-        // Non-fatal: best-effort cross-process marker
-      }
-    }
-
-    // In-process concurrency check
-    if (!allowConcurrent && activeWorkflows.has(id)) {
-      const error: ConcurrentExecutionError = {
-        type: "CONCURRENT_EXECUTION",
+    if (reserved !== undefined) {
+      return err({
+        type: "PERSISTENCE_ERROR",
+        operation: "save",
         workflowId: id,
-        message: `Workflow '${id}' is already running. Set allowConcurrent: true to allow parallel executions.`,
-        reason: "in-process",
-      };
-      return err(error);
+        cause: undefined,
+        message: `Workflow '${id}' did not start, because awaitly keeps its own rows under ids that start with '${reserved}'. Give the workflow another id.`,
+      });
     }
 
-    // Cross-process lock (optional): try acquire lease when store implements WorkflowLock
-    let leaseOwnerToken: string | null = null;
-    if (!allowConcurrent && hasWorkflowLock(effectiveStore)) {
-      let lease: { ownerToken: string } | null;
-      try {
-        lease = await effectiveStore.tryAcquire(id, { ttlMs: lockTtlMs });
-      } catch (lockError) {
-        const error: PersistenceError = {
-          type: "PERSISTENCE_ERROR",
-          operation: "load",
-          workflowId: id,
-          cause: lockError,
-          message: `Failed to acquire lock for workflow '${id}': ${lockError instanceof Error ? lockError.message : String(lockError)}`,
-        };
-        return err(error);
-      }
-      if (lease === null) {
-        const error: ConcurrentExecutionError = {
-          type: "CONCURRENT_EXECUTION",
-          workflowId: id,
-          message: `Workflow '${id}' is already running (lease held by another process). Set allowConcurrent: true to allow parallel executions.`,
-          reason: "cross-process",
-        };
-        return err(error);
-      }
-      leaseOwnerToken = lease.ownerToken;
+    if (idempotencyKey === undefined || idempotencyKey === "") {
+      return runOnce(deps, fn, { options, store, active });
     }
 
-    // Start heartbeat if store supports renew
-    let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-    let leaseAbortController: AbortController | undefined;
+    const usesLease = !allowConcurrent && hasWorkflowLock(store);
+    const key = runKey<Result<T, ErrorsOfDeps<Deps>>>({ key: idempotencyKey, id, input, store, usesLease, ttlMs });
+    const pending = runToJoin(store, idempotencyKey);
 
-    const lockStore = effectiveStore as SnapshotStore & WorkflowLock;
-    if (leaseOwnerToken && typeof lockStore.renew === "function") {
-      const heartbeatMs = heartbeatIntervalMs ?? Math.floor(lockTtlMs / 3);
-      leaseAbortController = new AbortController();
-
-      heartbeatTimer = setInterval(async () => {
-        try {
-          const renewed = await lockStore.renew!(id, leaseOwnerToken!, { ttlMs: lockTtlMs });
-          if (!renewed) {
-            leaseAbortController!.abort(new Error("Lease expired"));
-          }
-        } catch {
-          leaseAbortController!.abort(new Error("Lease renewal failed"));
-        }
-      }, heartbeatMs);
+    if (pending) {
+      // SAFETY: callers that share a key share a workflow, so they expect the same result.
+      return key.conflictWith(pending.inputJson) ?? (pending.result as Promise<RunResult<T, ErrorsOfDeps<Deps>>>);
     }
 
-    // Mark as active (in-process)
-    activeWorkflows.add(id);
+    // Noted before anything is awaited, so that a second caller cannot miss it.
+    const result = runOnce(deps, fn, { options, store, active, key });
 
-    // Tracks the final result so the idempotency deferred can be resolved in finally.
-    let durableResult: unknown;
-    try {
-      // Load existing snapshot (wrap in try-catch to return Result on store errors)
-      let existingSnapshot: WorkflowSnapshot | null = null;
-      try {
-        // Narrow the broad adapter contract to the snapshot durable.run wrote.
-        // A non-snapshot value falls through to assertValidSnapshot below,
-        // which reports it rather than quietly restarting the workflow.
-        existingSnapshot = (await effectiveStore.load(id)) as WorkflowSnapshot | null;
-      } catch (loadError) {
-        const error: PersistenceError = {
-          type: "PERSISTENCE_ERROR",
-          operation: "load",
-          workflowId: id,
-          cause: loadError,
-          message: `Failed to load state for workflow '${id}': ${loadError instanceof Error ? loadError.message : String(loadError)}`,
-        };
-        durableResult = err(error); return err(error);
-      }
-
-      // Validate snapshot format if it exists
-      if (existingSnapshot) {
-        try {
-          assertValidSnapshot(existingSnapshot);
-        } catch (validationError) {
-          if (validationError instanceof SnapshotFormatError) {
-            const error: PersistenceError = {
-              type: "PERSISTENCE_ERROR",
-              operation: "load",
-              workflowId: id,
-              cause: validationError,
-              message: `Invalid snapshot format for workflow '${id}': ${validationError.message}`,
-            };
-            durableResult = err(error); return err(error);
-          }
-          throw validationError;
-        }
-      }
-
-      // Version check if snapshot exists
-      if (existingSnapshot) {
-        // Check metadata.version (workflow logic version)
-        // Snapshots without version metadata default to version 1
-        const storedVersion =
-          typeof existingSnapshot.metadata?.version === "number"
-            ? existingSnapshot.metadata.version
-            : 1;
-        if (storedVersion !== version) {
-          const error: VersionMismatchError = {
-            type: "VERSION_MISMATCH",
-            workflowId: id,
-            storedVersion,
-            requestedVersion: version,
-            currentVersion: version,
-            message: `Workflow '${id}' has stored state at version ${storedVersion} but this run requested version ${version}. Migrate the stored state to the new version, or clear state for this id (e.g. durable.deleteState(store, '${id}')) and re-run.`,
-          };
-          if (!onVersionMismatch) {
-            durableResult = err(error); return err(error);
-          }
-          const resolution = await Promise.resolve(
-            onVersionMismatch({ id, storedVersion, requestedVersion: version })
-          );
-          if (resolution === "throw") {
-            durableResult = err(error); return err(error);
-          }
-          if (resolution === "clear") {
-            try {
-              await effectiveStore.delete(id);
-            } catch {
-              // ignore delete errors
-            }
-            existingSnapshot = null;
-          } else {
-            existingSnapshot = resolution.migratedSnapshot;
-          }
-        }
-      }
-
-      // Drop failed steps this resume is not allowed to restore, so a crash is
-      // retried instead of replayed. Done before stepOrder is read below, so
-      // shape-drift detection compares against the snapshot actually used.
-      if (existingSnapshot) {
-        existingSnapshot = pruneFailedSteps(existingSnapshot, resumeFailedSteps);
-      }
-
-      // Define error type for this workflow
-      // Deps errors plus anything declared via `errors`, which is what steps in
-    // this run are allowed to fail with.
-    type E = ErrorsOfDeps<Deps> | DeclaredErrors<Errs>;
-
-      // Wrapper to emit durable-specific events
-      const emitDurableEvent = (event: DurableWorkflowEvent<E, C>, ctx: C): void => {
-        if (onEvent) {
-          onEvent(event, ctx);
-        }
-      };
-
-      // Collect step results via onEvent for snapshot building
-      const resumeCollector = createResumeStateCollector();
-
-      // Step keys are position-derived: repeat calls to the same dep auto-suffix
-      // (`getUser`, `getUser#2`, ...). Reordering or inserting a call shifts
-      // every later suffix, so a resumed run can read a different step's
-      // checkpoint under the same key. Recording the order in the snapshot makes
-      // that detectable instead of depending on the author bumping `version`.
-      const storedStepOrder = Array.isArray(existingSnapshot?.metadata?.stepOrder)
-        ? (existingSnapshot.metadata.stepOrder as string[])
-        : undefined;
-      // Bound step keys are position-derived, so `getUser("a")` and
-      // `getUser("b")` share the key `getUser`. Swapping them leaves the key
-      // sequence identical while the checkpoints now belong to different
-      // arguments — the key alone cannot see that edit, so argument
-      // fingerprints are recorded and compared alongside it.
-      const storedStepArgs = Array.isArray(existingSnapshot?.metadata?.stepArgs)
-        ? (existingSnapshot.metadata.stepArgs as Array<string | null>)
-        : undefined;
-      const observedStepOrder: string[] = [];
-      const observedStepArgs: Array<string | null> = [];
-      let shapeDrift: { index: number; expected: string; actual: string } | undefined;
-
-      // Build workflow options with proper types (U = UnexpectedError by default)
-      const workflowOptions: WorkflowOptions<E, UnexpectedError, C, Errs> = {
-        // Declared errors reach the analyzer and the union alike.
-        ...(errors ? { errors } : {}),
-        // Restore from existing snapshot
-        snapshot: existingSnapshot,
-
-        // Persist after each keyed step
-        onAfterStep: async (stepKey, result, wfId, ctx) => {
-          try {
-            // Build a snapshot from collected step results
-            const collectedState = resumeCollector.getResumeState();
-            const steps: Record<string, StepResult> = {};
-            for (const [key, entry] of collectedState.steps) {
-              if (entry.result.ok) {
-                steps[key] = { ok: true, value: entry.result.value as JSONValue };
-              } else {
-                // Serialize cause for proper snapshot format
-                const cause = entry.result.cause;
-                const serializedCause = cause instanceof Error
-                  ? serializeError(cause)
-                  : serializeThrown(cause);
-                const origin: "result" | "throw" = entry.meta?.origin === "throw" ? "throw" : "result";
-                steps[key] = {
-                  ok: false,
-                  error: entry.result.error as JSONValue,
-                  cause: serializedCause,
-                  meta: { origin },
-                };
-              }
-            }
-
-            const stepOrder =
-              observedStepOrder.length > 0
-                ? [...observedStepOrder]
-                : [...collectedState.steps.keys()];
-
-            const currentSnapshot: WorkflowSnapshot = {
-              formatVersion: 1,
-              workflowName: id,
-              steps,
-              execution: {
-                status: "running",
-                lastUpdated: new Date().toISOString(),
-                currentStepId: stepKey,
-              },
-              metadata: {
-                ...(existingSnapshot?.metadata ?? {}),
-                ...metadata,
-                version,
-                lastStepKey: stepKey,
-                // Merged so a resumed run keeps the full recorded order rather
-                // than truncating it to the steps replayed this time.
-                stepOrder:
-                  storedStepOrder && storedStepOrder.length > stepOrder.length
-                    ? storedStepOrder
-                    : stepOrder,
-                stepArgs:
-                  storedStepArgs && storedStepArgs.length > observedStepArgs.length
-                    ? storedStepArgs
-                    : [...observedStepArgs],
-              } as Record<string, JSONValue>,
-            };
-
-            // If we have an existing snapshot, merge it with the current one
-            // This preserves steps from previous runs
-            let snapshotToSave = existingSnapshot
-              ? mergeSnapshots(existingSnapshot, currentSnapshot)
-              : currentSnapshot;
-
-            // Clear stale warnings for steps that were re-executed in this run
-            if (snapshotToSave.warnings && snapshotToSave.warnings.length > 0) {
-              const currentStepKeys = new Set(Object.keys(currentSnapshot.steps));
-              const filtered = snapshotToSave.warnings.filter(
-                w => !currentStepKeys.has(w.stepId)
-              );
-              snapshotToSave = {
-                ...snapshotToSave,
-                warnings: filtered.length > 0 ? filtered : undefined,
-              };
-            }
-
-            // Persist to store
-            await effectiveStore.save(id, snapshotToSave);
-
-            // Emit success event
-            emitDurableEvent(
-              {
-                type: "persist_success",
-                workflowId: wfId,
-                stepKey,
-                ts: Date.now(),
-                context: ctx as C,
-              },
-              ctx as C
-            );
-          } catch (persistError) {
-            // Emit error event but continue workflow (per Temporal/Cloudflare pattern)
-            emitDurableEvent(
-              {
-                type: "persist_error",
-                workflowId: wfId,
-                stepKey,
-                error: persistError,
-                ts: Date.now(),
-                context: ctx as C,
-              },
-              ctx as C
-            );
-          }
-        },
-
-        // Forward events and collect step results for snapshot building.
-        // Step order is tracked here rather than in onAfterStep because
-        // onAfterStep does not fire for steps served from the snapshot — and a
-        // fully replayed prefix is exactly the case shape drift corrupts.
-        onEvent: (event, ctx) => {
-          resumeCollector.handleEvent(event);
-          emitDurableEvent(event as DurableWorkflowEvent<E, C>, ctx as C);
-        },
-
-        // Shape-drift guard. Runs before each step — including before a step
-        // served from the snapshot reads its stored value — so a checkpoint
-        // written by a differently-shaped workflow is rejected rather than
-        // replayed into the wrong step.
-        onBeforeStep: (stepKey, _wfId, _ctx, info) => {
-          const i = observedStepOrder.length;
-          const fingerprint = info?.argsFingerprint ?? null;
-          observedStepOrder.push(stepKey);
-          observedStepArgs.push(fingerprint);
-
-          if (!storedStepOrder || i >= storedStepOrder.length) return;
-
-          if (storedStepOrder[i] !== stepKey) {
-            const drift = { index: i, expected: storedStepOrder[i]!, actual: stepKey };
-            shapeDrift ??= drift;
-            throw new WorkflowShapeDriftError(id, drift);
-          }
-
-          // Same key, different arguments: the checkpoint at this position was
-          // written by a different call. A missing fingerprint on either side
-          // means "no information", so it is not treated as a mismatch.
-          const stored = storedStepArgs?.[i] ?? null;
-          if (stored !== null && fingerprint !== null && stored !== fingerprint) {
-            const drift = {
-              index: i,
-              expected: `${stepKey} (args ${stored})`,
-              actual: `${stepKey} (args ${fingerprint})`,
-            };
-            shapeDrift ??= drift;
-            throw new WorkflowShapeDriftError(id, drift);
-          }
-        },
-
-        onError: onError as (error: E | UnexpectedError, stepName?: string, ctx?: C) => void,
-        streamStore,
-        signal: leaseAbortController && signal
-          ? AbortSignal.any([signal, leaseAbortController.signal])
-          : leaseAbortController?.signal ?? signal,
-        createContext,
-      };
-
-      // Create workflow instance (U = UnexpectedError by default)
-      let workflowInstance: Workflow<E, UnexpectedError, Deps, C>;
-      try {
-        // E is passed explicitly: the overload's default writes the deps error
-        // union inline (for readable hovers), which does not unify with the
-        // `ErrorsOfDeps<Deps>` alias while Deps is still generic here.
-        workflowInstance = createWorkflow<Deps, UnexpectedError, C, E, Errs>(id, deps, workflowOptions);
-      } catch (createError) {
-        if (createError instanceof SnapshotFormatError) {
-          const error: PersistenceError = {
-            type: "PERSISTENCE_ERROR",
-            operation: "load",
-            workflowId: id,
-            cause: createError,
-            message: `Invalid snapshot format for workflow '${id}': ${createError.message}`,
-          };
-          durableResult = err(error); return err(error);
-        }
-        throw createError;
-      }
-
-      // Execute workflow (snapshot validation may throw SnapshotFormatError at run time)
-      let result: Result<T, E | UnexpectedError | PersistenceError>;
-      try {
-        result = await workflowInstance!.run(fn);
-        if (shapeDrift) {
-          // onBeforeStep threw before the mismatched step read its stored
-          // value, so nothing downstream saw a wrong result. Surface it as a
-          // typed error and leave the existing snapshot untouched.
-          const error = shapeDriftError(id, shapeDrift);
-          durableResult = err(error);
-          return err(error);
-        }
-      } catch (runError) {
-        if (runError instanceof WorkflowShapeDriftError) {
-          const error = shapeDriftError(id, {
-            index: runError.stepIndex,
-            expected: runError.expectedStepKey,
-            actual: runError.actualStepKey,
-          });
-          durableResult = err(error);
-          return err(error);
-        }
-        if (runError instanceof SnapshotFormatError || runError instanceof SnapshotDecodeError) {
-          const error: PersistenceError = {
-            type: "PERSISTENCE_ERROR",
-            operation: "load",
-            workflowId: id,
-            cause: runError,
-            message: `Invalid snapshot format for workflow '${id}': ${runError.message}`,
-          };
-          durableResult = err(error); return err(error);
-        }
-        throw runError;
-      }
-
-      // Check if lease was lost during execution
-      if (abortOnLeaseLoss !== false && leaseAbortController?.signal.aborted) {
-        const leaseErr = err({
-          type: "LEASE_EXPIRED" as const,
-          workflowId: id,
-          message: `Lease expired for workflow '${id}' during execution. The workflow may have been reclaimed by another process.`,
-        });
-        durableResult = leaseErr;
-        return leaseErr;
-      }
-
-      // On success: clean up stored state
-      if (result.ok) {
-        try {
-          await effectiveStore.delete(id);
-        } catch (deleteError) {
-          const error: PersistenceError = {
-            type: "PERSISTENCE_ERROR",
-            operation: "delete",
-            workflowId: id,
-            cause: deleteError,
-            message: `Failed to delete state for workflow '${id}': ${deleteError instanceof Error ? deleteError.message : String(deleteError)}`,
-          };
-          durableResult = err(error); return err(error);
-        }
-
-        // Save idempotency record on success
-        if (idempotencyKey) {
-          const idemId = `idem:${idempotencyKey}`;
-          try {
-            await effectiveStore.save(idemId, {
-              formatVersion: 1,
-              steps: {},
-              execution: {
-                status: "completed",
-                lastUpdated: new Date().toISOString(),
-                completedAt: new Date().toISOString(),
-              },
-              metadata: {
-                workflowId: id,
-                idempotencyKey,
-                input: input as JSONValue,
-                finalResult: result as JSONValue,
-              },
-            } satisfies WorkflowSnapshot);
-          } catch {
-            // Non-fatal: workflow succeeded but idempotency record failed to save
-          }
-        }
-      }
-      // On error/cancellation: state remains for resume
-
-      // Workflow result is structurally compatible with our return type
-      // (workflow returns E | UnexpectedError, we return that plus our durable-specific errors)
-      durableResult = result;
-      return result;
-    } finally {
-      // Always remove from active set
-      activeWorkflows.delete(id);
-      // Resolve in-process idempotency deferred so concurrent waiters get the result
-      if (resolveIdempotencyRun) {
-        resolveIdempotencyRun(durableResult);
-        pendingIdempotencyRuns.delete(`idem:${idempotencyKey}`);
-      }
-      // Clear heartbeat timer before releasing lock
-      if (heartbeatTimer) {
-        clearInterval(heartbeatTimer);
-      }
-      // Release cross-process lease if we acquired one (verify owner in adapter)
-      // Guard the await so a failing release doesn't turn a successful run into a rejection
-      if (leaseOwnerToken !== null && hasWorkflowLock(effectiveStore)) {
-        try {
-          await effectiveStore.release(id, leaseOwnerToken);
-        } catch {
-          // Swallow release errors - the workflow result is already determined
-          // and we don't want to mask it with a lock release failure
-        }
-      }
-    }
+    return shareRun(store, idempotencyKey, { inputJson: key.inputJson, result });
   },
 
   /**
    * Clear all persisted workflow state from the store.
    * Use for admin/testing. If the store implements `clear()`, that is used;
-   * otherwise clears by listing and deleting in pages.
+   * otherwise clears by listing and deleting in pages, and rejects if some rows cannot be deleted.
    *
    * @param store - Snapshot store
    */
-  async clearState(store: SnapshotStore): Promise<void> {
-    const storeWithClear = store as SnapshotStore & { clear?(): Promise<void> };
+  async clearState(store: DurableStore): Promise<void> {
+    const storeWithClear = store as DurableStore & { clear?(): Promise<void> };
+
     if (typeof storeWithClear.clear === "function") {
       await storeWithClear.clear();
+
       return;
     }
+
     const limit = 100;
+
     for (;;) {
       const entries = await store.list({ limit });
-      if (entries.length === 0) break;
+
+      if (entries.length === 0) {
+        break;
+      }
+
       const ids = entries.map(e => e.id);
-      await this.deleteStates(store, ids, { continueOnError: true });
-      if (entries.length < limit) break;
+      const { deleted, errors: failed } = await this.deleteStates(store, ids, { continueOnError: true });
+
+      // A page with nothing deleted would be listed again for ever.
+      if (failed && (deleted === 0 || entries.length < limit)) {
+        throw new AggregateError(failed.map(({ error }) => error), `${failed.length} rows could not be deleted.`);
+      }
+
+      if (entries.length < limit) {
+        break;
+      }
     }
   },
 
@@ -1370,9 +820,10 @@ export const durable = {
    * @param id - Workflow execution ID
    * @returns `true` if state exists, `false` otherwise (including on store errors)
    */
-  async hasState(store: SnapshotStore, id: string): Promise<boolean> {
+  async hasState(store: DurableStore, id: string): Promise<boolean> {
     try {
       const snapshot = await store.load(id);
+
       return snapshot !== null;
     } catch {
       return false;
@@ -1389,9 +840,10 @@ export const durable = {
    * @param id - Workflow execution ID
    * @returns `true` on success, `false` on store errors
    */
-  async deleteState(store: SnapshotStore, id: string): Promise<boolean> {
+  async deleteState(store: DurableStore, id: string): Promise<boolean> {
     try {
       await store.delete(id);
+
       return true;
     } catch {
       return false;
@@ -1408,30 +860,36 @@ export const durable = {
    * @returns Count of deleted entries and any errors when continueOnError is true
    */
   async deleteStates(
-    store: SnapshotStore,
-    ids: string[],
+    store: DurableStore,
+    ids: Array<string>,
     options: DeleteStatesOptions = {}
   ): Promise<DeleteStatesResult> {
     const { concurrency = 10, continueOnError = true } = options;
+
     if (ids.length === 0) {
       return { deleted: 0 };
     }
+
     const errors: Array<{ id: string; error: unknown }> = [];
     let deleted = 0;
+
     const run = async (id: string): Promise<void> => {
       try {
         await store.delete(id);
         deleted++;
       } catch (error) {
-        if (continueOnError) errors.push({ id, error });
-        else throw error;
+        if (continueOnError) {errors.push({ id, error });}
+        else {throw error;}
       }
     };
-    const limit = Math.max(1, concurrency);
+
+    const limit = Math.max(1, concurrency || 1);
+
     for (let i = 0; i < ids.length; i += limit) {
       const batch = ids.slice(i, i + limit);
       await Promise.all(batch.map((id) => run(id)));
     }
+
     return errors.length > 0 ? { deleted, errors } : { deleted };
   },
 
@@ -1443,7 +901,7 @@ export const durable = {
    * @returns Array of { id, updatedAt } entries
    */
   async listPending(
-    store: SnapshotStore,
+    store: DurableStore,
     options?: { prefix?: string; limit?: number }
   ): Promise<Array<{ id: string; updatedAt: string }>> {
     try {

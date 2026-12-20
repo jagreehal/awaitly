@@ -1,10 +1,10 @@
 /** @vitest-environment jsdom */
 import { beforeAll, expect, it } from "vitest";
-import mermaid from "mermaid";
+import { initialize, parse } from "mermaid";
 import { renderServiceGraphMermaid } from "./service-graph";
 
 beforeAll(() => {
-  mermaid.initialize({ startOnLoad: false, securityLevel: "loose" });
+  initialize({ startOnLoad: false, securityLevel: "loose" });
 });
 
 it.each(["end", "cache (primary)"])("renders a parseable graph for service %s", async (name) => {
@@ -12,7 +12,7 @@ it.each(["end", "cache (primary)"])("renders a parseable graph for service %s", 
     services: [{ name, requires: [], providers: [], line: 1, chain: 0, group: 0, add: 0 }],
     external: [],
   });
-  await expect(mermaid.parse(diagram)).resolves.toBeTruthy();
+  await expect(parse(diagram)).resolves.toBeTruthy();
 });
 
 it("renders unresolved factories and edges between awkward names", async () => {
@@ -24,6 +24,6 @@ it("renders unresolved factories and edges between awkward names", async () => {
     ],
     external: ["cache (primary)", 'say "hi" #1'],
   });
-  await expect(mermaid.parse(diagram)).resolves.toBeTruthy();
+  await expect(parse(diagram)).resolves.toBeTruthy();
   expect(diagram.match(/\["a-b"\]|\["a_b"\]/g)).toHaveLength(2); // distinct nodes, no ID collision
 });

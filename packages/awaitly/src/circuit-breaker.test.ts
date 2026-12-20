@@ -7,6 +7,21 @@ import {
 } from "./circuit-breaker";
 import { ok, err } from "./core";
 
+const pending = () => {
+  const settle: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
+  const operation = () => new Promise<void>((resolve, reject) => { settle.push({ resolve, reject }); });
+
+  return { settle, operation };
+};
+
+const halfOpen = async (halfOpenMax: number) => {
+  const breaker = createCircuitBreaker("test", { failureThreshold: 1, resetTimeout: 1000, halfOpenMax });
+  await breaker.execute(() => { throw new Error("fail"); }).catch(() => {});
+  vi.advanceTimersByTime(1000);
+
+  return breaker;
+};
+
 describe("Circuit Breaker", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -17,9 +32,48 @@ describe("Circuit Breaker", () => {
   });
 
   describe("createCircuitBreaker", () => {
+    it("does not admit an untracked probe when the clock crosses the reset deadline", async () => {
+      const now = vi.fn(() => 2000);
+      const onStateChange = vi.fn<(from: string, to: string, name: string) => void>();
+
+      const breaker = createCircuitBreaker("test", {
+        resetTimeout: 1000,
+        halfOpenMax: 1,
+        clock: { now, sleep: () => Promise.resolve() },
+        onStateChange,
+      });
+
+      breaker.forceOpen();
+      now.mockReturnValueOnce(2999).mockReturnValue(3000);
+
+      const probe = breaker.execute(() => onStateChange.mock.lastCall?.[1]);
+
+      expect(await probe.catch(() => "blocked")).not.toBe("OPEN");
+    });
+
+    it("reports the remaining open time when the circuit opened at time zero", async () => {
+      vi.setSystemTime(0);
+      const breaker = createCircuitBreaker("test", { resetTimeout: 1000 });
+      breaker.forceOpen();
+      vi.advanceTimersByTime(400);
+
+      await expect(breaker.execute(() => "blocked")).rejects.toMatchObject({ retryAfterMs: 600 });
+    });
+
     it("should start in CLOSED state", () => {
       const breaker = createCircuitBreaker("test");
       expect(breaker.getState()).toBe("CLOSED");
+    });
+
+    it("tries again after the reset timeout when the system clock was put back", async () => {
+      vi.setSystemTime(3_600_000);
+      const breaker = createCircuitBreaker("test", { resetTimeout: 1000 });
+      breaker.forceOpen();
+
+      vi.setSystemTime(0);
+      await expect(breaker.execute(() => "blocked")).rejects.toThrow(CircuitOpenError);
+      vi.advanceTimersByTime(1000);
+      expect(await breaker.execute(() => "through")).toBe("through");
     });
 
     it("should execute operations when CLOSED", async () => {
@@ -180,6 +234,98 @@ describe("Circuit Breaker", () => {
       expect(breaker.getState()).toBe("OPEN");
     });
 
+    describe("HALF_OPEN test requests", () => {
+      it("lets only halfOpenMax through", async () => {
+        const breaker = await halfOpen(2);
+        const { settle, operation } = pending();
+        const calls = [breaker.execute(operation), breaker.execute(operation)];
+
+        await expect(breaker.execute(operation)).rejects.toMatchObject({ state: "HALF_OPEN", retryAfterMs: 1000 });
+        expect(settle).toHaveLength(2);
+
+        for (const { resolve } of settle) {
+          resolve();
+        }
+
+        await Promise.all(calls);
+        expect(breaker.getState()).toBe("CLOSED");
+      });
+
+      it("allows a new set when the first never settles", async () => {
+        const breaker = await halfOpen(1);
+        void breaker.execute(pending().operation);
+        vi.advanceTimersByTime(1000);
+
+        await expect(breaker.execute(() => "up")).resolves.toBe("up");
+        expect(breaker.getState()).toBe("CLOSED");
+      });
+
+      it("starts a new set when a probe hangs, also when the set was not full", async () => {
+        const breaker = await halfOpen(3);
+        const { settle, operation } = pending();
+        const hung = breaker.execute(operation).catch(() => {});
+        vi.advanceTimersByTime(1000);
+        await breaker.execute(() => "next");
+        settle[0].reject(new Error("late"));
+        await hung;
+
+        expect(breaker.getState()).toBe("HALF_OPEN");
+      });
+
+      it("closes when tests succeed, also when each takes longer than the reset timeout", async () => {
+        const breaker = await halfOpen(2);
+        const { settle, operation } = pending();
+        const slow = [breaker.execute(operation), breaker.execute(operation)];
+        vi.advanceTimersByTime(1000);
+        slow.push(breaker.execute(operation));
+
+        for (const { resolve } of settle.slice(0, 2)) {
+          resolve();
+        }
+
+        await Promise.all(slow.slice(0, 2));
+        expect(breaker.getState()).toBe("CLOSED");
+      });
+
+      it("closes after enough probes, however far apart they are", async () => {
+        const breaker = await halfOpen(2);
+        await breaker.execute(() => "one");
+        vi.advanceTimersByTime(5000);
+        await breaker.execute(() => "two");
+
+        expect(breaker.getState()).toBe("CLOSED");
+      });
+
+      it("gives the first probe its timeout even when HALF_OPEN was observed earlier", async () => {
+        const breaker = await halfOpen(1);
+        expect(breaker.getState()).toBe("HALF_OPEN");
+        vi.advanceTimersByTime(1000);
+
+        const { settle, operation } = pending();
+        const probe = breaker.execute(operation);
+
+        try {
+          await expect(breaker.execute(() => "extra probe")).rejects.toMatchObject({ state: "HALF_OPEN" });
+        } finally {
+          settle[0].resolve();
+          await probe;
+        }
+      });
+
+      it.each(["resolve", "reject"] as const)("ignores a call from before the circuit opened that %ss", async (how) => {
+        const breaker = createCircuitBreaker("test", { failureThreshold: 1, resetTimeout: 1000, halfOpenMax: 1 });
+        const { settle, operation } = pending();
+        const old = breaker.execute(operation).catch(() => {});
+        await breaker.execute(() => { throw new Error("fail"); }).catch(() => {});
+        vi.advanceTimersByTime(1000);
+        expect(breaker.getState()).toBe("HALF_OPEN");
+
+        settle[0][how](new Error("late"));
+        await old;
+        expect(breaker.getState()).toBe("HALF_OPEN");
+      });
+    });
+
     it("should clean up old failures outside window", async () => {
       const breaker = createCircuitBreaker("test", {
         failureThreshold: 5,
@@ -287,6 +433,60 @@ describe("Circuit Breaker", () => {
   });
 
   describe("onStateChange callback", () => {
+    it("keeps failures recorded when the close callback starts a new operation", async () => {
+      const breaker = createCircuitBreaker("test", {
+        failureThreshold: 2,
+        halfOpenMax: 1,
+        resetTimeout: 1000,
+        onStateChange(_from, to) {
+          if (to === "CLOSED") {
+            void breaker.execute(() => { throw new Error("first failure after closing"); }).catch(() => {});
+          }
+        },
+      });
+
+      breaker.forceOpen();
+      vi.advanceTimersByTime(1000);
+      await breaker.execute(() => "probe");
+      await expect(breaker.execute(() => { throw new Error("second failure after closing"); })).rejects.toThrow("second failure after closing");
+      expect(breaker.getState()).toBe("OPEN");
+    });
+
+    it("lets no call through when the callback opens the circuit again", async () => {
+      let now = 0;
+
+      const breaker = createCircuitBreaker("test", {
+        resetTimeout: 1000,
+        clock: { now: () => now, sleep: () => Promise.resolve() },
+        onStateChange(_from, to) {
+          if (to === "HALF_OPEN") {
+            breaker.forceOpen();
+          }
+        },
+      });
+
+      breaker.forceOpen();
+      now = 1000;
+      const operation = vi.fn();
+
+      await expect(breaker.execute(operation)).rejects.toBeInstanceOf(CircuitOpenError);
+      expect(operation).not.toHaveBeenCalled();
+    });
+
+    it("gives the result of an operation when the callback throws", async () => {
+      const breaker = createCircuitBreaker("test", {
+        failureThreshold: 1,
+        resetTimeout: 0,
+        halfOpenMax: 1,
+        onStateChange() {
+          throw new Error("handler failed");
+        },
+      });
+
+      await expect(breaker.execute(() => Promise.reject(new Error("down")))).rejects.toThrow("down");
+      await expect(breaker.execute(() => "up")).resolves.toBe("up");
+    });
+
     it("should call onStateChange when state changes", async () => {
       const onStateChange = vi.fn();
       const breaker = createCircuitBreaker("test", {
@@ -376,4 +576,23 @@ describe("Circuit Breaker", () => {
       expect(breaker.getState()).toBe("CLOSED");
     });
   });
+});
+
+it("does not count an in-flight failure from before a closed-state reset", async () => {
+  const breaker = createCircuitBreaker("reset", { failureThreshold: 1 });
+  const { operation, settle } = pending();
+  const result = breaker.execute(operation);
+  const failure = new Error("started before reset");
+
+  breaker.reset();
+  settle[0].reject(failure);
+
+  await expect(result).rejects.toBe(failure);
+  expect(breaker.getState()).toBe("CLOSED");
+});
+
+it("supports reading stats through the standalone getStats function", () => {
+  const { getStats } = createCircuitBreaker("standalone-stats");
+
+  expect(getStats()).toMatchObject({ state: "CLOSED", failureCount: 0 });
 });

@@ -338,6 +338,11 @@ const MAX_STRING_REPRESENTATION_LENGTH = 1000;
  * Preserves Error.cause recursively.
  */
 export function serializeError(error: Error): SerializedCause {
+  return serializeErrorWithin(error, []);
+}
+
+/** `outer` has the errors that this one is a cause of. A cause that is one of them is left out, or this would never end. */
+function serializeErrorWithin(error: Error, outer: Array<Error>): SerializedCause {
   const serialized: SerializedCause = {
     type: "error",
     name: error.name,
@@ -352,7 +357,11 @@ export function serializeError(error: Error): SerializedCause {
   const errorWithCause = error as Error & { cause?: unknown };
   if (errorWithCause.cause !== undefined) {
     if (errorWithCause.cause instanceof Error) {
-      serialized.cause = serializeError(errorWithCause.cause);
+      const seen = [...outer, error];
+
+      if (!seen.includes(errorWithCause.cause)) {
+        serialized.cause = serializeErrorWithin(errorWithCause.cause, seen);
+      }
     } else {
       // cause is not an Error, serialize as thrown value
       serialized.cause = serializeThrown(errorWithCause.cause);
