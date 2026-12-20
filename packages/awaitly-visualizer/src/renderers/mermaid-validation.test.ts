@@ -12,11 +12,11 @@ import { ok, err, type AsyncResult } from "awaitly";
 import { createWorkflow } from "awaitly";
 import { createEventCollector, createVisualizer, type MermaidRenderOptions, defaultColorScheme } from "../index";
 import { mermaidRenderer } from "./mermaid";
-import mermaid from "mermaid";
+import { initialize, parse } from "mermaid";
 
 // Initialize mermaid for parsing (no DOM needed for parse-only)
 beforeAll(() => {
-  mermaid.initialize({
+  initialize({
     startOnLoad: false,
     securityLevel: "loose",
   });
@@ -27,7 +27,7 @@ beforeAll(() => {
  * Throws if the diagram cannot be parsed.
  */
 async function validateMermaid(diagram: string): Promise<void> {
-  const result = await mermaid.parse(diagram);
+  const result = await parse(diagram);
   if (!result) {
     throw new Error("Mermaid parse returned false");
   }

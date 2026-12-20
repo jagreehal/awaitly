@@ -104,21 +104,20 @@ export function createBackpressureController(
 
   let state: BackpressureState = "flowing";
   let bufferedCount = 0;
-  let drainResolvers: Array<() => void> = [];
+  const drainResolvers: Array<() => void> = [];
 
   function updateState(newState: BackpressureState): void {
     if (state !== newState) {
       state = newState;
-      onStateChange?.(newState);
 
-      // Resolve drain waiters when transitioning to flowing
-      if (newState === "flowing" && drainResolvers.length > 0) {
-        const resolvers = drainResolvers;
-        drainResolvers = [];
-        for (const resolve of resolvers) {
+      // Before `onStateChange`, which can throw.
+      if (newState === "flowing") {
+        for (const resolve of drainResolvers.splice(0)) {
           resolve();
         }
       }
+
+      onStateChange?.(newState);
     }
   }
 
@@ -176,7 +175,6 @@ export function createBackpressureController(
 
     reset(): void {
       bufferedCount = 0;
-      drainResolvers = [];
       updateState("flowing");
     },
   };

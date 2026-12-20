@@ -1308,6 +1308,10 @@ await engine.start();
 await engine.stop();
 ```
 
+**Several engines:** give them one store with leases, such as `postgres({ url, lock: {} })`. One engine runs each job and renews its lease, and another picks the job up after a crash. Without leases, run one engine. Jobs with the same `idempotencyKey` run one at a time and share the first result.
+
+**Ids:** `enqueue` and `durable.run` refuse ids that start with `idem:` or `__awaitly_`. Skip rows with those ids when you read `durable.listPending(store)`.
+
 **Import:** `'awaitly/durable'` — exports `createEngine`, `Engine`, `EngineOptions`, `EngineEvent`, `EnqueueOptions`, `ScheduleOptions`, `WorkflowRegistration`.
 
 ---
@@ -1412,6 +1416,8 @@ expect(runs.map((r) => r.path)).toEqual([
 - Build values inside the `outcomes` function and inputs inside `run`, so no run sees what another changed.
 - Give a dep several `ok` outcomes when its value picks a branch. Explore once per input when the input picks it.
 - Write `check` from the requirements, such as "a customer with no order is never charged".
+- Two workers: wrap the state they share, `const store = shared(createStore())`, and return `Promise.all([worker(), worker()])`. Every order of their calls to it is a path. Its methods must be async. For two processes with `durable.run`, give each worker its own `shared(store)` around one store.
+- Crashes: `({ deps, clock, crashable }) => crashable(() => run(deps, fn, { clock }))` crashes once wherever it waits for a dep, the clock or a `shared` call (not other I/O), then starts again. Create what outlives the process outside `crashable` and wrap it in `shared`.
 - Keep inputs small. More than `maxRuns` (1000) paths throws.
 
 ---

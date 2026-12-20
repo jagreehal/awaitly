@@ -7,7 +7,7 @@
  */
 
 import { Pool as PgPool } from "pg";
-import type { WorkflowSnapshot, SnapshotStore } from "awaitly/durable";
+import type { WorkflowSnapshot } from "awaitly/durable";
 import type { WorkflowLock } from "awaitly/durable";
 import {
   type ResumeState,
@@ -39,7 +39,10 @@ export interface PostgresOptions {
   url: string;
   /** Table name for snapshots. @default 'awaitly_snapshots' */
   table?: string;
-  /** Key prefix for IDs. @default '' */
+  /**
+   * Key prefix for IDs. Give each store a prefix that none of the others starts with: `team:` also covers `team:west:`.
+   * @default ''
+   */
   prefix?: string;
   /** Bring your own pool. */
   pool?: PgPool;
@@ -179,10 +182,10 @@ export function postgres(urlOrOptions: string | PostgresOptions): PostgresStore 
 
       const result = await pool.query(
         `SELECT id, updated_at FROM ${tableName}
-         WHERE id LIKE $1
+         WHERE starts_with(id, $1)
          ORDER BY updated_at DESC
          LIMIT $2`,
-        [filterPrefix + "%", limit]
+        [filterPrefix, limit]
       );
 
       return result.rows.map(row => ({
@@ -199,9 +202,15 @@ export function postgres(urlOrOptions: string | PostgresOptions): PostgresStore 
   };
 
   if (lock) {
-    store.tryAcquire = lock.tryAcquire.bind(lock);
-    store.release = lock.release.bind(lock);
-    store.renew = lock.renew.bind(lock);
+    store.tryAcquire = (id, options) => lock.tryAcquire(prefix + id, options);
+    store.release = (id, ownerToken) => lock.release(prefix + id, ownerToken);
+    store.renew = (id, ownerToken, options) => lock.renew(prefix + id, ownerToken, options);
+
+    store.writeUnderLease = async (lease, rowId, snapshot) => {
+      await ensureTable();
+
+      return lock.writeRow({ ...lease, id: prefix + lease.id }, { table: tableName, id: prefix + rowId, json: snapshot && JSON.stringify(snapshot) });
+    };
   }
 
   return store;

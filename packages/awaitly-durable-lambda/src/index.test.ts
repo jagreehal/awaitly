@@ -3,32 +3,28 @@ import * as native from "@aws/durable-execution-sdk-js";
 import * as nativeTesting from "@aws/durable-execution-sdk-js-testing";
 import { LocalDurableTestRunner, WaitingOperationStatus } from "./testing";
 import * as testing from "./testing";
-import { err, ok, type AsyncResult, type Result } from "awaitly";
+import { err, ok } from 'awaitly';
+import type { AsyncResult, Result } from 'awaitly';
 import * as dropIn from "./index";
-import {
-  durableFunction,
-  validateEvent,
-  withDurableExecution,
-  type InvalidEventError,
-  type DurableContext,
-  type DurablePromise,
-  type HandlerEvent,
-  type HandlerResult,
-} from "./index";
+import { durableFunction, validateEvent, withDurableExecution } from './index';
+import type { InvalidEventError, DurableContext, DurablePromise, HandlerEvent, HandlerResult } from './index';
 
 type User = { id: string; name: string };
 
 /** Counts real executions, so retries and replays are observable. */
 function createServices() {
   const calls = { getUser: 0, charge: 0 };
+
   return {
     calls,
     getUser: async (id: string): AsyncResult<User, { type: "NOT_FOUND" }> => {
       calls.getUser += 1;
+
       return id === "missing" ? err({ type: "NOT_FOUND" }) : ok({ id, name: "Ada" });
     },
     charge: async (user: User): AsyncResult<{ receipt: string }, { type: "DECLINED" }> => {
       calls.charge += 1;
+
       return user.id === "broke" ? err({ type: "DECLINED" }) : ok({ receipt: `r-${user.id}` });
     },
   };
@@ -36,12 +32,19 @@ function createServices() {
 
 function checkoutHandler() {
   const services = createServices();
+
   const handler = withDurableExecution(async (event: { userId: string }, context) => {
     const user = await context.step("getUser", () => services.getUser(event.userId));
-    if (!user.ok) return user;
+
+    if (!user.ok) {
+      return user;
+    }
+
     await context.wait("coolingOff", { seconds: 5 });
+
     return context.step("charge", () => services.charge(user.value));
   });
+
   return { handler, calls: services.calls };
 }
 
@@ -65,6 +68,7 @@ describe("drop-in", () => {
     const handler = withDurableExecution(async (event, context) =>
       context.step("read", async () => event.userId.toUpperCase())
     );
+
     expectTypeOf(handler).toExtend<native.DurableLambdaHandler>();
   });
 
@@ -73,6 +77,7 @@ describe("drop-in", () => {
     expectTypeOf(withDurableExecution).returns.toExtend<native.DurableLambdaHandler>();
     withDurableExecution(async (_event: unknown, context) => {
       expectTypeOf(context).toEqualTypeOf<DurableContext>();
+
       return null;
     });
   });
@@ -81,6 +86,7 @@ describe("drop-in", () => {
 describe("Result-returning steps", () => {
   it("checkpoints each step and returns the typed Result", async () => {
     const { handler, calls } = checkoutHandler();
+
     const execution = await new LocalDurableTestRunner({ handlerFunction: handler }).run({
       payload: { userId: "u1" },
     });
@@ -92,6 +98,7 @@ describe("Result-returning steps", () => {
 
   it("records an expected failure once instead of retrying it", async () => {
     const { handler, calls } = checkoutHandler();
+
     const execution = await new LocalDurableTestRunner({ handlerFunction: handler }).run({
       payload: { userId: "broke" },
     });
@@ -103,12 +110,17 @@ describe("Result-returning steps", () => {
 
   it("still retries a step that throws", async () => {
     let attempts = 0;
+
     const handler = withDurableExecution(async (_event: unknown, context) =>
       context.step(
         "callApi",
         async (): AsyncResult<string, never> => {
           attempts += 1;
-          if (attempts < 3) throw new Error("ECONNRESET");
+
+          if (attempts < 3) {
+            throw new Error("ECONNRESET");
+          }
+
           return ok("done");
         },
         { retryStrategy: (_error, attempt) => ({ shouldRetry: attempt < 3, delay: { seconds: 1 } }) }
@@ -123,10 +135,16 @@ describe("Result-returning steps", () => {
 
   it("replays completed steps after a callback suspends the execution", async () => {
     const services = createServices();
+
     const handler = withDurableExecution(async (event: { userId: string }, context) => {
       const user = await context.step("getUser", () => services.getUser(event.userId));
-      if (!user.ok) return user;
+
+      if (!user.ok) {
+        return user;
+      }
+
       await context.waitForCallback("approve", async () => {}, { timeout: { hours: 1 } });
+
       return context.step("charge", () => services.charge(user.value));
     });
 
@@ -146,6 +164,7 @@ describe("Result-returning steps", () => {
     // round trip, on the first run as well as on replay.
     const handler = withDurableExecution(async (_event: unknown, context) => {
       const result = await context.step("stamp", async () => ok({ at: new Date(0) }));
+
       return result.ok ? typeof result.value.at : "error";
     });
 
@@ -158,7 +177,9 @@ describe("Result-returning steps", () => {
     type Handler = ReturnType<typeof checkoutHandler>["handler"];
 
     expectTypeOf<HandlerEvent<Handler>>().toEqualTypeOf<{ userId: string }>();
+
     type Output = HandlerResult<Handler>;
+
     expectTypeOf<Output>().toExtend<Result<{ receipt: string }, { type: "NOT_FOUND" } | { type: "DECLINED" }>>();
     // TypeScript unions the handler's returns: every failure a caller must handle.
     expectTypeOf<Extract<Output, { ok: false }>["error"]>().toEqualTypeOf<{ type: "NOT_FOUND" } | { type: "DECLINED" }>();
@@ -171,6 +192,7 @@ describe("typed invoke", () => {
       event.amount > 100 ? err({ type: "DECLINED" }) : ok({ receipt: `r-${event.orderId}` })
     )
   );
+
   const payments = durableFunction<typeof paymentHandler>("payments:live");
 
   it("checks the input and types the result from the target's handler", () => {
@@ -181,6 +203,7 @@ describe("typed invoke", () => {
       void context.invoke("pay", payments, { orderId: "o1", amount: "5" });
       // A plain string still resolves to the native, untyped signature.
       expectTypeOf(context.invoke("pay", "payments:live", {})).toEqualTypeOf<DurablePromise<unknown>>();
+
       return null;
     });
   });
@@ -189,6 +212,7 @@ describe("typed invoke", () => {
     const checkout = withDurableExecution(async (event: { orderId: string; amount: number }, context) =>
       context.invoke("pay", payments, event)
     );
+
     const runner = new LocalDurableTestRunner({ handlerFunction: checkout });
     runner.registerDurableFunction("payments:live", paymentHandler);
 
@@ -235,7 +259,7 @@ describe("typed test runner", () => {
 });
 
 describe("handlers without a payload", () => {
-  const ping = withDurableExecution(async (_event: void, context) => context.step("pong", async () => ok("pong")));
+  const ping = withDurableExecution(async (_event: undefined, context) => context.step("pong", async () => ok("pong")));
   const pings = durableFunction<typeof ping>("ping:live");
 
   it("lets run() and invoke() omit the payload", async () => {
@@ -245,6 +269,7 @@ describe("handlers without a payload", () => {
     withDurableExecution(async (_event: unknown, context) => {
       expectTypeOf(context.invoke(pings)).toEqualTypeOf<DurablePromise<HandlerResult<typeof ping>>>();
       expectTypeOf(context.invoke("ping", pings)).toEqualTypeOf<DurablePromise<HandlerResult<typeof ping>>>();
+
       return null;
     });
 
@@ -273,20 +298,24 @@ describe("validateEvent", () => {
       validate: (value: unknown) => {
         const v = value as { orderId?: unknown; amount?: unknown } | null;
         const amount = Number(v?.amount);
+
         const issues = [
           ...(typeof v?.orderId === "string" ? [] : [{ message: "Expected a string", path: ["orderId"] }]),
           ...(Number.isFinite(amount) ? [] : [{ message: "Expected a number", path: [{ key: "amount" }] }]),
         ];
+
         return issues.length > 0 ? { issues } : { value: { orderId: v?.orderId as string, amount } };
       },
     },
   };
 
   let ran = 0;
+
   const order = withDurableExecution(
     validateEvent(OrderEvent, async (event, context) => {
       ran += 1;
       expectTypeOf(event).toEqualTypeOf<{ orderId: string; amount: number }>();
+
       return context.step("total", async () => ok(event.amount * 2));
     })
   );
@@ -295,11 +324,13 @@ describe("validateEvent", () => {
     const execution = await new LocalDurableTestRunner({ handlerFunction: order }).run({
       payload: { orderId: "o1", amount: "21" },
     });
+
     expect(execution.getResult()).toEqual({ ok: true, value: 42 });
   });
 
   it("returns INVALID_EVENT with every issue, without running the handler", async () => {
     ran = 0;
+
     const execution = await new LocalDurableTestRunner({ handlerFunction: order }).run({
       // @ts-expect-error a wrong payload is also a compile error for typed callers
       payload: { orderId: 7, amount: "lots" },

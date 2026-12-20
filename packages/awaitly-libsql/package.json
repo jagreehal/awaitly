@@ -56,17 +56,17 @@
     "awaitly": "workspace:^"
   },
   "dependencies": {
-    "@libsql/client": "0.17.4"
+    "@libsql/client": "0.18.0"
   },
   "devDependencies": {
     "@total-typescript/ts-reset": "0.6.1",
     "@total-typescript/tsconfig": "1.0.4",
-    "@types/node": "25.9.3",
+    "@types/node": "26.6.12",
     "awaitly": "workspace:^",
     "tsgo": "npm:typescript@7.0.2",
-    "tsup": "8.5.1",
-    "typescript": "5.9.3",
-    "vitest": "4.1.10"
+    "tsup": "9.0.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   },
   "publishConfig": {
     "access": "public",

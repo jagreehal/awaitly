@@ -990,6 +990,8 @@ Start the isolated validation databases:
 docker compose up -d --wait
 ```
 
+`pnpm test:db` does this, and then runs the PostgreSQL and MongoDB adapter tests against them.
+
 PostgreSQL listens on `55432`. The disposable MongoDB instance on `57017` is
 reserved for recovery tests; an existing local MongoDB on `27019` can be used
 for ordinary adapter tests:

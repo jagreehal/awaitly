@@ -21,21 +21,15 @@
  *   `Error` causes lose their message and stack, and `BigInt` or circular
  *   values fail. Keep Results JSON-safe, or pass {@link richSerdes}.
  */
-import {
-  withDurableExecution as nativeWithDurableExecution,
-  type DurableExecutionConfig,
-  type DurableExecutionHandler,
-  type DurableLambdaHandler,
-  type DurableLogger,
-  type DurablePromise,
-  type InvokeConfig,
-} from "@aws/durable-execution-sdk-js";
+import { withDurableExecution as nativeWithDurableExecution } from '@aws/durable-execution-sdk-js';
+import type { DurableExecutionConfig, DurableExecutionHandler, DurableLambdaHandler, DurableLogger, DurablePromise, InvokeConfig } from '@aws/durable-execution-sdk-js';
 
 export * from "@aws/durable-execution-sdk-js";
 export { validateEvent, type InvalidEventError } from "./validate-event";
-export { richSerdes } from "./rich-serdes";
+export { richSerdes, type RichSerdes } from "./rich-serdes";
 export { traceResults } from "./trace-results";
 export { failureLog, type FailureLogEntry, type FailureLogOptions } from "./failure-log";
+
 export {
   explainReplayViolation,
   replayDiagnostics,

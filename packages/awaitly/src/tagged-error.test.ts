@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   TaggedError,
   type TagOf,
@@ -348,7 +348,41 @@ describe("TaggedError", () => {
     });
   });
 
+  it("keeps props with a symbol key in toJSON", () => {
+    const trace = Symbol("trace");
+    const error = new NotFoundError(Object.assign({ id: "123", resource: "User" }, { [trace]: "abc" }));
+
+    expect(error.toJSON()).toEqual({ type: "NotFoundError", message: "NotFoundError", id: "123", resource: "User", [trace]: "abc" });
+  });
+
   describe("TaggedError.matchPartial()", () => {
+    it("uses a handler declared as a class method", () => {
+      class Handlers {
+        NotFoundError(error: NotFoundError): string {
+          return error.id;
+        }
+      }
+
+      const error = new NotFoundError({ id: "123", resource: "User" });
+
+      expect(TaggedError.matchPartial(error, new Handlers(), () => "fallback")).toBe("123");
+    });
+
+    it("falls back when an unhandled tag names an inherited Object method", () => {
+      class ToStringError extends TaggedError("toString")<Record<string, never>> {}
+
+      expect(TaggedError.matchPartial(new ToStringError({}), {}, () => "fallback")).toBe("fallback");
+    });
+
+    it("uses an explicitly supplied handler that matches an Object method", () => {
+      class ToStringError extends TaggedError("toString")<Record<string, never>> {}
+
+      const fallback = vi.fn(() => "fallback");
+      TaggedError.matchPartial(new ToStringError({}), { toString: Object.prototype.toString }, fallback);
+
+      expect(fallback).not.toHaveBeenCalled();
+    });
+
     it("matches handled variant", () => {
       const error: TestAppError = new NotFoundError({
         id: "123",
@@ -435,4 +469,12 @@ describe("TaggedError", () => {
       expect(props.cause.field).toBe("email");
     });
   });
+});
+
+it("preserves the tagged error prototype when props contain a __proto__ field", () => {
+  const InputError = TaggedError("InputError")<{ ["__proto__"]: { detail: string } }>;
+  const error = new InputError({ ["__proto__"]: { detail: "input" } });
+
+  expect(error).toBeInstanceOf(InputError);
+  expect(error.type).toBe("InputError");
 });

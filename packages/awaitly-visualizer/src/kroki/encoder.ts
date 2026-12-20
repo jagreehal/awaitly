@@ -5,7 +5,7 @@
  * Uses Buffer in Node (btoa/atob not available) and btoa/atob in browsers.
  */
 
-import pako from "pako";
+import { deflate, inflate } from "pako";
 
 /** True when Buffer is available (Node). */
 const hasBuffer = typeof globalThis !== "undefined" && "Buffer" in globalThis && typeof (globalThis as { Buffer?: unknown }).Buffer === "function";
@@ -69,7 +69,7 @@ export function encodeForKroki(text: string): string {
   const textBytes = textEncoder.encode(text);
 
   // Compress with deflate
-  const compressed = pako.deflate(textBytes);
+  const compressed = deflate(textBytes);
 
   // Base64URL encode
   return base64UrlEncode(compressed);
@@ -99,7 +99,7 @@ export function decodeFromKroki(encoded: string): string {
   }
 
   const bytes = base64ToBytes(base64);
-  const decompressed = pako.inflate(bytes);
+  const decompressed = inflate(bytes);
   const textDecoder = new TextDecoder();
   return textDecoder.decode(decompressed);
 }

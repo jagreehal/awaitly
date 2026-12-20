@@ -4,7 +4,8 @@
  * `withDurableExecution` signature is unchanged.
  */
 import type { DurableContext, DurableExecutionHandler, DurableLogger } from "@aws/durable-execution-sdk-js";
-import { err, type Err } from "awaitly";
+import { err } from 'awaitly';
+import type { Err } from 'awaitly';
 
 /**
  * The members of the Standard Schema v1 interface used here, copied as the
@@ -30,6 +31,7 @@ type StandardSchemaResult<Output> =
     };
 
 type InferInput<S extends StandardSchemaV1> = NonNullable<S["~standard"]["types"]>["input"];
+
 type InferOutput<S extends StandardSchemaV1> = NonNullable<S["~standard"]["types"]>["output"];
 
 /** Returned, as data, when the event does not match the schema. JSON-safe. */
@@ -46,9 +48,13 @@ export type InvalidEventError = {
  * left out of what the schema validates.
  */
 function withoutTraceContext(event: unknown): unknown {
-  if (typeof event !== "object" || event === null || !("_traceContext" in event)) return event;
+  if (typeof event !== "object" || event === null || !("_traceContext" in event)) {
+    return event;
+  }
+
   const fields: Record<string, unknown> = { ...event };
   delete fields._traceContext;
+
   return fields;
 }
 
@@ -79,16 +85,19 @@ export function validateEvent<S extends StandardSchemaV1, TResult, TLogger exten
 ): DurableExecutionHandler<InferInput<S>, TResult | Err<InvalidEventError>, TLogger> {
   return async (event, context) => {
     const result = await schema["~standard"].validate(withoutTraceContext(event));
+
     if (result.issues) {
       const issues = result.issues.map(({ message, path }) =>
         path && path.length > 0 ? { message, path: formatPath(path) } : { message }
       );
+
       return err<InvalidEventError>({
         type: "INVALID_EVENT",
         message: `Invalid event: ${issues.map((i) => (i.path ? `${i.path}: ${i.message}` : i.message)).join("; ")}`,
         issues,
       });
     }
+
     return handler(result.value, context);
   };
 }

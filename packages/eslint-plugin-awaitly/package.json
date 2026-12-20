@@ -62,13 +62,13 @@
   },
   "devDependencies": {
     "@types/eslint": "9.6.1",
-    "@types/estree": "1.0.9",
-    "@types/node": "25.9.3",
-    "eslint": "10.4.1",
+    "@types/estree": "1.0.11",
+    "@types/node": "26.6.12",
+    "eslint": "10.17.0",
     "tsgo": "npm:typescript@7.0.2",
-    "tsup": "8.5.1",
-    "typescript": "5.9.3",
-    "vitest": "4.1.10"
+    "tsup": "9.0.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   },
   "publishConfig": {
     "access": "public",

@@ -28,7 +28,7 @@ describe("bundle budgets", () => {
   const resultDist = distEntry("result");
   const esbuildBin = resolve(__dirname, "../node_modules/.bin/esbuild");
 
-  const built = () => existsSync(rootDist) && existsSync(resultDist) && existsSync(esbuildBin);
+  const built = () => existsSync(rootDist) && existsSync(resultDist);
 
   const minifiedSize = (entrySource: string): number => {
     const dir = mkdtempSync(join(tmpdir(), "awaitly-bundle-"));
@@ -98,8 +98,8 @@ describe("bundle budgets", () => {
       // HITL, streaming, webhook, engine. Deliberately off the root.
       durable: 150_000,
       // Includes run(), so it carries the same bounded OTel API cost, plus
-      // the span-tree helpers.
-      testing: 86_000,
+      // the span-tree helpers, exploreWorkflow and the store contract.
+      testing: 115_000,
     } as const;
 
     for (const [name, budget] of Object.entries(budgets)) {

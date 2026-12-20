@@ -36,6 +36,7 @@ export function explainReplayViolation(error: unknown): ReplayDiagnostic | undef
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
 
   const scope = CONTEXT_SCOPE.exec(message);
+
   if (scope) {
     return {
       kind: "context-scope",
@@ -47,7 +48,11 @@ export function explainReplayViolation(error: unknown): ReplayDiagnostic | undef
   }
 
   const mismatch = MISMATCH.exec(message);
-  if (!mismatch) return undefined;
+
+  if (!mismatch) {
+    return undefined;
+  }
+
   const [, what, operation, expected, actual] = mismatch;
 
   if (what === "name") {
@@ -62,6 +67,7 @@ export function explainReplayViolation(error: unknown): ReplayDiagnostic | undef
         `or data read outside a step, and don't reorder operations behind a condition that can change. ${DEPLOY_HINT} ${LINT_HINT}`,
     };
   }
+
   return {
     kind: what === "type" ? "type-mismatch" : "subtype-mismatch",
     operation,
@@ -100,11 +106,16 @@ export function replayDiagnostics(options: ReplayDiagnosticsOptions = {}): Durab
     ((diagnostic) => {
       console.error(JSON.stringify({ level: "ERROR", source: "awaitly-durable-lambda", ...diagnostic }));
     });
+
   return {
     createPlugin: () => ({
       async onInvocationEnd(info) {
         const diagnostic = explainReplayViolation(info.executionError);
-        if (diagnostic) log({ ...diagnostic, executionArn: info.executionArn });
+
+        if (diagnostic) {
+          log({ ...diagnostic, executionArn: info.executionArn });
+        }
+
       },
     }),
   };

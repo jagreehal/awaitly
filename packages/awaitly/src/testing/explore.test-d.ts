@@ -41,3 +41,13 @@ void exploreWorkflow(shipped, ({ deps, clock, onEvent }) => run(deps, (steps) =>
 void exploreWorkflow(shipped, ({ deps, clock, onEvent }) => run(({ step }) => step("ship", () => deps.ship()), { clock, onEvent }));
 
 void exploreWorkflow(shipped, ({ deps, clock }) => run(deps, (steps) => steps.ship(), { clock, catchUnexpected: () => ({ type: "UNEXPECTED" }) }));
+
+// shared() and crashable() keep the types they are given.
+void exploreWorkflow(shipped, async ({ deps, clock, shared, crashable }) => {
+  const stock = shared({ left: 1, take: (n: number) => Promise.resolve(n > 0) });
+  expectType<Promise<boolean>>(stock.take(1));
+  expectType<"s">((await crashable(() => run(deps, (steps) => steps.ship(), { clock }))).ok ? "s" : "s");
+});
+
+// A method that answers at once cannot wait its turn.
+expectError(exploreWorkflow(shipped, ({ shared }) => Promise.resolve(shared({ left: () => 1 }))));

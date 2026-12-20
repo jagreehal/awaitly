@@ -1,17 +1,22 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { err, ok } from "awaitly";
-import { failureLog, withDurableExecution, type DurableContext, type FailureLogEntry } from "./index";
+import { failureLog, withDurableExecution } from './index';
+import type { DurableContext, FailureLogEntry } from './index';
 import { LocalDurableTestRunner } from "./testing";
 
 beforeAll(() => LocalDurableTestRunner.setupTestEnvironment({ skipTime: true }));
+
 afterAll(() => LocalDurableTestRunner.teardownTestEnvironment());
 
-async function entriesFor(run: (context: DurableContext) => Promise<unknown>) {
-  const entries: FailureLogEntry[] = [];
-  const handler = withDurableExecution(async (_event: void, context) => run(context), {
+async function entriesFor<T>(run: (context: DurableContext) => Promise<T>) {
+  const entries: Array<FailureLogEntry> = [];
+
+  const handler = withDurableExecution(async (_event: undefined, context) => run(context), {
     plugins: [failureLog({ log: (entry) => entries.push(entry) })],
   });
+
   const execution = await new LocalDurableTestRunner({ handlerFunction: handler }).run();
+
   return { status: execution.getStatus(), entries };
 }
 
@@ -41,6 +46,17 @@ describe("failureLog", () => {
     expect(JSON.stringify(entries)).not.toContain("4242");
   });
 
+  it.each([
+    [429, "number"],
+    [false, "boolean"],
+    [null, "object"],
+    ["DECLINED", "DECLINED"],
+  ])("logs a returned err(%s) as %s", async (error, errorType) => {
+    const { entries } = await entriesFor(async () => ({ ok: false, error }));
+
+    expect(entries).toEqual([expect.objectContaining({ level: "WARN", errorType })]);
+  });
+
   it("stays quiet when the execution works", async () => {
     expect((await entriesFor(async (context) => context.step("a", async () => ok(1)))).entries).toEqual([]);
     expect((await entriesFor(async () => null)).entries).toEqual([]);
@@ -48,6 +64,7 @@ describe("failureLog", () => {
 
   it("explains a replay violation", async () => {
     let invocation = 0;
+
     const { entries } = await entriesFor(async (context) => {
       invocation += 1;
       await context.step(invocation === 1 ? "first" : "second", async () => 1);
@@ -58,17 +75,17 @@ describe("failureLog", () => {
   });
 
   it.each([
-    ["Text", (line: unknown) => JSON.parse(String(line))],
-    ["JSON", (line: unknown) => line],
-  ])("writes a returned err as one warning in Lambda's %s log format", async (format, read) => {
+    ["Text", expect.stringMatching(/^\{"source":"awaitly-durable-lambda",.*"errorType":"NOPE".*\}$/)],
+    ["JSON", expect.objectContaining({ source: "awaitly-durable-lambda", errorType: "NOPE" })],
+  ])("writes a returned err as one warning in Lambda's %s log format", async (format, line) => {
     vi.stubEnv("AWS_LAMBDA_LOG_FORMAT", format);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const handler = withDurableExecution(async () => err({ type: "NOPE" }), { plugins: [failureLog()] });
     await new LocalDurableTestRunner({ handlerFunction: handler }).run();
-    const lines = warn.mock.calls.map(([line]) => read(line));
+    const { calls } = warn.mock;
     warn.mockRestore();
     vi.unstubAllEnvs();
 
-    expect(lines).toEqual([expect.objectContaining({ source: "awaitly-durable-lambda", errorType: "NOPE" })]);
+    expect(calls).toEqual([[line]]);
   });
 });

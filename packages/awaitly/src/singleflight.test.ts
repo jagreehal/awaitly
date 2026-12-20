@@ -260,6 +260,33 @@ describe("singleflight()", () => {
 // createSingleflightGroup() tests
 // =============================================================================
 
+it("still shares a request after a call that it made while it started has ended", async () => {
+  let calls = 0;
+  let finish: (() => void) | undefined;
+
+  const load: (key: string) => AsyncResult<number, never> = singleflight(
+    async (key: string) => {
+      calls += 1;
+
+      if (calls === 1) {
+        void load(key);
+        await new Promise<void>((resolve) => { finish = resolve; });
+      }
+
+      return ok(calls);
+    },
+    { key: (key) => key }
+  );
+
+  const first = load("key");
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  const second = load("key");
+  finish?.();
+  await Promise.all([first, second]);
+
+  expect(calls).toBe(2);
+});
+
 describe("createSingleflightGroup()", () => {
   it("executes operation and returns result", async () => {
     const group = createSingleflightGroup<{ id: string }, "NOT_FOUND">();
@@ -352,6 +379,31 @@ describe("createSingleflightGroup()", () => {
     expect(r1.ok).toBe(true);
     expect(r2.ok).toBe(true);
   });
+
+  it("keeps sharing a request started after clear() when the older one finishes", async () => {
+    const group = createSingleflightGroup<number>();
+    const finish: Array<() => void> = [];
+
+    const operation = () =>
+      new Promise<ReturnType<typeof ok<number>>>((resolve) => { finish.push(() => resolve(ok(1))); });
+
+    const older = group.execute("key", operation);
+    group.clear();
+    void group.execute("key", operation);
+    finish[0]();
+    await older;
+
+    void group.execute("key", operation);
+    expect(finish).toHaveLength(2);
+  });
+
+  it("settles when an operation delegates to the group with the same key", async () => {
+    const group = createSingleflightGroup<string>();
+
+    const result = group.execute("user", () => group.execute("user", async () => ok("loaded")));
+
+    await expect(result).resolves.toEqual(ok("loaded"));
+  }, 250);
 
   it("clears in-flight tracking when operation throws", async () => {
     const group = createSingleflightGroup<{ id: string }, "NOT_FOUND">();

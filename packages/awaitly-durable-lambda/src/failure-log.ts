@@ -1,5 +1,5 @@
 /** One log line for each execution that fails or returns an `err(...)`. */
-import type { DurableInstrumentationPluginFactory } from "@aws/durable-execution-sdk-js";
+import type { DurableInstrumentationPluginFactory, InvocationEndInfo } from "@aws/durable-execution-sdk-js";
 import { explainReplayViolation } from "./replay-diagnostics";
 
 export type FailureLogEntry = {
@@ -21,19 +21,35 @@ export type FailureLogOptions = {
   readonly log?: (entry: FailureLogEntry) => void;
 };
 
-/** The error of a returned `err(...)`, or undefined for any other result. */
-export function returnedError(result: unknown): { error: unknown } | undefined {
-  if (typeof result !== "object" || result === null || !("ok" in result) || result.ok !== false) return undefined;
-  return "error" in result ? { error: result.error } : undefined;
-}
+/** Whether a step or an execution came back with an `err(...)`. */
+export const isReturnedErr = (result: unknown): result is { ok: false; error: unknown } =>
+  typeof result === "object" && result !== null && "ok" in result && result.ok === false && "error" in result;
 
-const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+const isText = (value: unknown): value is string => typeof value === "string";
+
+const TYPES = ["number", "boolean", "bigint", "symbol", "undefined", "function", "object"] as const;
+
+const isOfType = (value: unknown, type: (typeof TYPES)[number]): value is typeof value => typeof value === type;
+
+const hasFields = (error: unknown): error is { type?: unknown; name?: unknown; message?: unknown } =>
+  typeof error === "object" && error !== null;
 
 /** Only the type and message: the rest of an expected error may hold customer data. */
-export function describeReturned(error: unknown): Pick<FailureLogEntry, "errorType" | "errorMessage"> {
-  if (typeof error !== "object" || error === null) return { errorType: text(error) ?? typeof error };
-  const { type, name, message } = error as { type?: unknown; name?: unknown; message?: unknown };
-  return { errorType: text(type) ?? text(name) ?? "unknown", errorMessage: text(message) };
+export function describeReturned({ error }: { error: unknown }): Pick<FailureLogEntry, "errorType" | "errorMessage"> {
+  if (!hasFields(error)) {
+    return { errorType: isText(error) ? error : TYPES.find((type) => isOfType(error, type)) ?? "unknown" };
+  }
+
+  return {
+    errorType: [error.type, error.name].find((value) => isText(value)) ?? "unknown",
+    errorMessage: isText(error.message) ? error.message : undefined,
+  };
+}
+
+function writeLine(output: Pick<Console, "warn" | "error">, entry: FailureLogEntry): void {
+  const line = { source: "awaitly-durable-lambda", ...entry };
+  // With Lambda's JSON log format, an object stays searchable by field; a string would be escaped.
+  output[entry.level === "WARN" ? "warn" : "error"](process.env.AWS_LAMBDA_LOG_FORMAT === "JSON" ? line : JSON.stringify(line));
 }
 
 /**
@@ -48,41 +64,40 @@ export function describeReturned(error: unknown): Pick<FailureLogEntry, "errorTy
  * use one or the other.
  */
 export function failureLog(options: FailureLogOptions = {}): DurableInstrumentationPluginFactory {
-  const log =
-    options.log ??
-    ((entry) => {
-      const line = { source: "awaitly-durable-lambda", ...entry };
-      const write = entry.level === "WARN" ? console.warn : console.error;
-      // With Lambda's JSON log format, an object stays searchable by field; a string would be escaped.
-      write(process.env.AWS_LAMBDA_LOG_FORMAT === "JSON" ? line : JSON.stringify(line));
-    });
+  const log = options.log ?? ((entry) => {
+    writeLine(console, entry);
+  });
+
+  function record({ status, executionArn, requestId, executionError, executionResult }: InvocationEndInfo): void {
+    if (status === "FAILED") {
+      log({
+        level: "ERROR",
+        message: "Durable execution failed",
+        executionArn,
+        requestId,
+        errorType: executionError?.name ?? "unknown",
+        errorMessage: executionError?.message,
+        stack: executionError?.stack,
+        explanation: explainReplayViolation(executionError)?.explanation,
+      });
+    } else if (status === "SUCCEEDED" && isReturnedErr(executionResult)) {
+      log({
+        level: "WARN",
+        message: "Durable execution returned an error",
+        executionArn,
+        requestId,
+        ...describeReturned(executionResult),
+      });
+    }
+  }
+
   return {
     createPlugin: () => ({
-      async onInvocationEnd({ status, executionArn, requestId, executionError, executionResult }) {
-        if (status === "FAILED") {
-          log({
-            level: "ERROR",
-            message: "Durable execution failed",
-            executionArn,
-            requestId,
-            errorType: executionError?.name ?? "unknown",
-            errorMessage: executionError?.message,
-            stack: executionError?.stack,
-            explanation: explainReplayViolation(executionError)?.explanation,
-          });
-          return;
-        }
-        const returned = status === "SUCCEEDED" && returnedError(executionResult);
-        if (returned) {
-          log({
-            level: "WARN",
-            message: "Durable execution returned an error",
-            executionArn,
-            requestId,
-            ...describeReturned(returned.error),
-          });
-        }
-      },
+      onInvocationEnd: (info) =>
+        new Promise((resolve) => {
+          record(info);
+          resolve();
+        }),
     }),
   };
 }

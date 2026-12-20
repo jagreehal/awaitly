@@ -1,10 +1,10 @@
 /** @vitest-environment jsdom */
 import { beforeAll, describe, expect, it } from "vitest";
-import mermaid from "mermaid";
+import { initialize, parse as parseMermaid } from "mermaid";
 import { loadTsMorph } from "./ts-morph-loader";
 import { analyzeServiceGraph, renderServiceGraphMermaid } from "./service-graph";
 
-beforeAll(() => { mermaid.initialize({ startOnLoad: false, securityLevel: "loose" }); });
+beforeAll(() => { initialize({ startOnLoad: false, securityLevel: "loose" }); });
 
 const parse = (code: string) => {
   const { Project } = loadTsMorph();
@@ -46,6 +46,6 @@ describe("service graph: .add() chains", () => {
     const diagram = renderServiceGraphMermaid(analyzeServiceGraph(parse(SOURCE)));
     expect(diagram).toContain('subgraph a0["group 1"]');
     expect(diagram).toContain('subgraph a2["group 3"]');
-    await expect(mermaid.parse(diagram)).resolves.toBeTruthy();
+    await expect(parseMermaid(diagram)).resolves.toBeTruthy();
   });
 });

@@ -13,13 +13,8 @@
  * execution.getResult(); // HandlerResult<typeof checkout> | undefined
  * ```
  */
-import {
-  CloudDurableTestRunner as NativeCloudDurableTestRunner,
-  LocalDurableTestRunner as NativeLocalDurableTestRunner,
-  type CloudDurableTestRunnerParameters,
-  type InvokeRequest,
-  type TestResult,
-} from "@aws/durable-execution-sdk-js-testing";
+import { CloudDurableTestRunner as NativeCloudDurableTestRunner, LocalDurableTestRunner as NativeLocalDurableTestRunner } from '@aws/durable-execution-sdk-js-testing';
+import type { CloudDurableTestRunnerParameters, InvokeRequest, TestResult } from '@aws/durable-execution-sdk-js-testing';
 import type { DurableLambdaHandler } from "@aws/durable-execution-sdk-js";
 import type { DurableFunction, TypedDurableLambdaHandler } from "./index";
 

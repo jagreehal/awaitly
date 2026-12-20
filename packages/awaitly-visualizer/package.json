@@ -117,23 +117,22 @@
     "awaitly": "workspace:^"
   },
   "dependencies": {
-    "pako": "2.1.0"
+    "pako": "3.0.3"
   },
   "optionalDependencies": {
-    "@slack/web-api": "7.18.0"
+    "@slack/web-api": "8.9.0"
   },
   "devDependencies": {
     "@total-typescript/ts-reset": "0.6.1",
     "@total-typescript/tsconfig": "1.0.4",
-    "@types/node": "25.9.3",
-    "@types/pako": "2.0.4",
+    "@types/node": "26.6.12",
     "awaitly": "workspace:^",
-    "jsdom": "29.1.1",
-    "mermaid": "11.16.0",
+    "jsdom": "31.3.0",
+    "mermaid": "13.0.0",
     "tsgo": "npm:typescript@7.0.2",
-    "tsup": "8.5.1",
-    "typescript": "5.9.3",
-    "vitest": "4.1.10"
+    "tsup": "9.0.0",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   },
   "publishConfig": {
     "access": "public",

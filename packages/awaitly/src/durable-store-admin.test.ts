@@ -245,6 +245,15 @@ describe("deleteStates", () => {
 });
 
 describe("clearState", () => {
+  it.each([1, 100])("rejects when none of %i rows can be deleted", async (count) => {
+    const store = createMemorySnapshotStore();
+    const entries = Array.from({ length: count }, (_, i) => ({ id: String(i), updatedAt: "" }));
+    store.list = () => Promise.resolve(entries);
+    store.delete = () => Promise.reject(new Error("down"));
+
+    await expect(durable.clearState(store)).rejects.toThrow(`${count} rows could not be deleted.`);
+  });
+
   it("pages through the store until it is empty", async () => {
     const rows = new Map<string, WorkflowSnapshot>();
     for (let i = 0; i < 250; i++) rows.set(`w-${i}`, snapshot());

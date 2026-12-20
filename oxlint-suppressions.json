@@ -4491,20 +4491,6 @@
       "count": 2
     }
   },
-  "packages/awaitly-durable-lambda/e2e/handler.ts": {
-    "anti-slop/require-readable-spacing": {
-      "count": 6
-    },
-    "curly": {
-      "count": 2
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 2
-    },
-    "typescript/require-await": {
-      "count": 3
-    }
-  },
   "packages/awaitly-durable-lambda/eslint.config.mjs": {
     "import/no-named-as-default-member": {
       "count": 1
@@ -4520,20 +4506,8 @@
     "anti-slop/no-unknown-parameters": {
       "count": 6
     },
-    "anti-slop/require-readable-spacing": {
-      "count": 30
-    },
     "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 4
-    },
-    "curly": {
-      "count": 3
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 7
-    },
-    "typescript/no-invalid-void-type": {
-      "count": 1
     },
     "typescript/no-unnecessary-condition": {
       "count": 1
@@ -4555,14 +4529,8 @@
     "anti-slop/no-chained-type-assertions": {
       "count": 1
     },
-    "anti-slop/require-readable-spacing": {
-      "count": 1
-    },
     "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 2
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 6
     },
     "import/export": {
       "count": 1
@@ -4571,54 +4539,13 @@
       "count": 1
     }
   },
-  "packages/awaitly-durable-lambda/src/observability.test.ts": {
-    "anti-slop/require-readable-spacing": {
-      "count": 11
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 3
-    },
-    "typescript/array-type": {
-      "count": 1
-    },
-    "typescript/no-invalid-void-type": {
-      "count": 1
-    },
-    "unicorn/consistent-function-scoping": {
-      "count": 1
-    }
-  },
   "packages/awaitly-durable-lambda/src/readme-examples.test.ts": {
     "anti-slop/no-runtime-typeof": {
       "count": 1
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 21
-    },
-    "curly": {
-      "count": 2
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 3
-    },
-    "typescript/array-type": {
-      "count": 2
-    },
-    "typescript/no-invalid-void-type": {
-      "count": 4
     }
   },
   "packages/awaitly-durable-lambda/src/replay-diagnostics.test.ts": {
     "anti-slop/no-unknown-parameters": {
-      "count": 1
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 4
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 1
-    },
-    "typescript/array-type": {
       "count": 1
     }
   },
@@ -4628,12 +4555,6 @@
     },
     "anti-slop/no-unknown-parameters": {
       "count": 1
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 5
-    },
-    "curly": {
-      "count": 2
     },
     "no-console": {
       "count": 1
@@ -4646,9 +4567,6 @@
     }
   },
   "packages/awaitly-durable-lambda/src/testing.ts": {
-    "import/consistent-type-specifier-style": {
-      "count": 3
-    },
     "import/export": {
       "count": 1
     },
@@ -4657,14 +4575,6 @@
     },
     "typescript/no-base-to-string": {
       "count": 2
-    }
-  },
-  "packages/awaitly-durable-lambda/src/validate-event.test.ts": {
-    "anti-slop/require-readable-spacing": {
-      "count": 3
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 1
     }
   },
   "packages/awaitly-durable-lambda/src/validate-event.ts": {
@@ -4681,15 +4591,6 @@
       "count": 1
     },
     "anti-slop/no-unsafe-dictionary-type": {
-      "count": 1
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 5
-    },
-    "curly": {
-      "count": 1
-    },
-    "import/consistent-type-specifier-style": {
       "count": 1
     },
     "typescript/strict-boolean-expressions": {
@@ -4723,9 +4624,6 @@
     "import/no-duplicates": {
       "count": 1
     },
-    "no-unused-vars": {
-      "count": 1
-    },
     "typescript/no-unsafe-type-assertion": {
       "count": 4
     },
@@ -4741,9 +4639,6 @@
       "count": 1
     },
     "anti-slop/require-readable-spacing": {
-      "count": 2
-    },
-    "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 1
     },
     "typescript/no-unnecessary-condition": {
@@ -4788,15 +4683,12 @@
       "count": 1
     },
     "curly": {
-      "count": 9
+      "count": 8
     },
     "import/consistent-type-specifier-style": {
       "count": 4
     },
     "import/no-duplicates": {
-      "count": 1
-    },
-    "no-unused-vars": {
       "count": 1
     },
     "typescript/consistent-type-imports": {
@@ -4879,9 +4771,6 @@
     "typescript/strict-boolean-expressions": {
       "count": 2
     },
-    "vitest/expect-expect": {
-      "count": 1
-    },
     "vitest/valid-title": {
       "count": 1
     }
@@ -4913,9 +4802,6 @@
     "import/no-duplicates": {
       "count": 1
     },
-    "no-unused-vars": {
-      "count": 1
-    },
     "typescript/no-unsafe-assignment": {
       "count": 1
     },
@@ -4928,7 +4814,7 @@
   },
   "packages/awaitly-postgres/src/integration.test.ts": {
     "anti-slop/require-readable-spacing": {
-      "count": 5
+      "count": 4
     },
     "import/consistent-type-specifier-style": {
       "count": 1
@@ -4995,9 +4881,6 @@
     },
     "typescript/strict-boolean-expressions": {
       "count": 2
-    },
-    "vitest/expect-expect": {
-      "count": 1
     },
     "vitest/valid-title": {
       "count": 1
@@ -5737,9 +5620,6 @@
     },
     "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 5
-    },
-    "import/no-named-as-default-member": {
-      "count": 2
     },
     "typescript/no-unsafe-type-assertion": {
       "count": 2
@@ -7020,7 +6900,7 @@
       "count": 3
     },
     "anti-slop/require-readable-spacing": {
-      "count": 17
+      "count": 10
     },
     "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 1
@@ -7035,9 +6915,6 @@
       "count": 1
     },
     "typescript/no-unsafe-type-assertion": {
-      "count": 1
-    },
-    "typescript/strict-boolean-expressions": {
       "count": 1
     }
   },
@@ -7923,35 +7800,23 @@
     }
   },
   "packages/awaitly/src/durable-lease-idempotency.test.ts": {
-    "anti-slop/no-chained-type-assertions": {
-      "count": 1
-    },
-    "anti-slop/no-fixed-sleep": {
-      "count": 6
-    },
     "anti-slop/no-unknown-parameters": {
       "count": 1
     },
-    "anti-slop/no-unsafe-dictionary-type": {
-      "count": 1
-    },
     "anti-slop/require-readable-spacing": {
-      "count": 15
+      "count": 7
     },
     "anti-slop/require-safety-comment-for-type-assertion": {
-      "count": 9
+      "count": 6
     },
     "curly": {
       "count": 7
     },
     "import/consistent-type-specifier-style": {
-      "count": 3
-    },
-    "no-promise-executor-return": {
-      "count": 1
+      "count": 2
     },
     "typescript/no-unsafe-type-assertion": {
-      "count": 5
+      "count": 3
     },
     "unicorn/consistent-function-scoping": {
       "count": 2
@@ -7978,9 +7843,6 @@
     },
     "typescript/no-unsafe-type-assertion": {
       "count": 2
-    },
-    "unicorn/consistent-function-scoping": {
-      "count": 3
     }
   },
   "packages/awaitly/src/durable-store-admin.test.ts": {
@@ -8091,86 +7953,46 @@
   },
   "packages/awaitly/src/durable/index.ts": {
     "anti-slop/no-conditional-empty-object-spread": {
-      "count": 3
-    },
-    "anti-slop/no-known-value-widening": {
       "count": 1
     },
     "anti-slop/no-runtime-typeof": {
-      "count": 3
+      "count": 1
     },
     "anti-slop/no-shape-in-symbol-names": {
-      "count": 13
+      "count": 5
     },
     "anti-slop/no-silent-fallback": {
       "count": 1
     },
-    "anti-slop/no-unknown-parameters": {
-      "count": 2
-    },
-    "anti-slop/no-unsafe-dictionary-type": {
-      "count": 1
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 87
-    },
     "anti-slop/require-safety-comment-for-type-assertion": {
-      "count": 30
+      "count": 3
     },
     "complexity": {
-      "count": 4
-    },
-    "curly": {
-      "count": 9
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 10
-    },
-    "max-depth": {
       "count": 2
     },
     "max-params": {
       "count": 2
     },
     "sonarjs/cognitive-complexity": {
-      "count": 2
-    },
-    "typescript/array-type": {
-      "count": 7
-    },
-    "typescript/no-misused-promises": {
       "count": 1
     },
     "typescript/no-non-null-assertion": {
-      "count": 9
-    },
-    "typescript/no-unnecessary-boolean-literal-compare": {
       "count": 1
-    },
-    "typescript/no-unnecessary-condition": {
-      "count": 7
-    },
-    "typescript/no-unnecessary-type-assertion": {
-      "count": 10
     },
     "typescript/no-unsafe-type-assertion": {
-      "count": 22
-    },
-    "typescript/prefer-nullish-coalescing": {
-      "count": 1
-    },
-    "typescript/require-await": {
-      "count": 4
-    },
-    "typescript/strict-boolean-expressions": {
-      "count": 5
-    },
-    "unicorn/no-useless-fallback-in-spread": {
-      "count": 1
+      "count": 3
     }
   },
   "packages/awaitly/src/durable/store-contract.test-d.ts": {
     "typescript/consistent-type-imports": {
+      "count": 1
+    }
+  },
+  "packages/awaitly/src/durable/types.ts": {
+    "anti-slop/no-unknown-parameters": {
+      "count": 1
+    },
+    "anti-slop/no-unsafe-dictionary-type": {
       "count": 1
     }
   },
@@ -8194,14 +8016,11 @@
     }
   },
   "packages/awaitly/src/engine/index.test.ts": {
-    "anti-slop/no-fixed-sleep": {
-      "count": 2
-    },
     "anti-slop/no-runtime-typeof": {
       "count": 2
     },
     "anti-slop/require-readable-spacing": {
-      "count": 20
+      "count": 16
     },
     "curly": {
       "count": 2
@@ -8210,18 +8029,15 @@
       "count": 1
     },
     "no-promise-executor-return": {
-      "count": 2
+      "count": 1
     },
     "typescript/array-type": {
       "count": 6
     },
     "typescript/no-unsafe-return": {
-      "count": 4
+      "count": 2
     },
     "unicorn/consistent-function-scoping": {
-      "count": 1
-    },
-    "unicorn/no-array-sort": {
       "count": 1
     },
     "unicorn/numeric-separators-style": {
@@ -8233,19 +8049,10 @@
       "count": 1
     },
     "anti-slop/no-runtime-typeof": {
-      "count": 2
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 13
-    },
-    "anti-slop/require-safety-comment-for-type-assertion": {
-      "count": 4
-    },
-    "complexity": {
       "count": 1
     },
-    "curly": {
-      "count": 8
+    "anti-slop/require-safety-comment-for-type-assertion": {
+      "count": 2
     },
     "no-promise-executor-return": {
       "count": 1
@@ -8253,26 +8060,11 @@
     "no-unmodified-loop-condition": {
       "count": 1
     },
-    "sonarjs/cognitive-complexity": {
-      "count": 1
-    },
-    "typescript/no-unnecessary-condition": {
-      "count": 4
-    },
-    "typescript/no-unnecessary-type-assertion": {
-      "count": 1
-    },
     "typescript/no-unsafe-type-assertion": {
-      "count": 3
+      "count": 2
     },
     "typescript/strict-boolean-expressions": {
-      "count": 4
-    },
-    "typescript/use-unknown-in-catch-callback-variable": {
-      "count": 4
-    },
-    "unicorn/catch-error-name": {
-      "count": 4
+      "count": 2
     },
     "unicorn/consistent-function-scoping": {
       "count": 1
@@ -8287,29 +8079,8 @@
     }
   },
   "packages/awaitly/src/errors-spine-roster.test.ts": {
-    "anti-slop/no-known-value-widening": {
-      "count": 1
-    },
     "anti-slop/no-runtime-typeof": {
       "count": 3
-    },
-    "anti-slop/no-unknown-returns": {
-      "count": 1
-    },
-    "anti-slop/no-unsafe-dictionary-type": {
-      "count": 2
-    },
-    "anti-slop/require-readable-spacing": {
-      "count": 2
-    },
-    "anti-slop/require-safety-comment-for-type-assertion": {
-      "count": 2
-    },
-    "typescript/no-unsafe-call": {
-      "count": 1
-    },
-    "typescript/no-unsafe-type-assertion": {
-      "count": 2
     }
   },
   "packages/awaitly/src/errors-spine.test.ts": {
@@ -9193,7 +8964,7 @@
       "count": 1
     },
     "anti-slop/require-readable-spacing": {
-      "count": 32
+      "count": 10
     },
     "anti-slop/require-safety-comment-for-type-assertion": {
       "count": 9
@@ -9834,18 +9605,6 @@
     "anti-slop/no-known-value-widening": {
       "count": 1
     },
-    "anti-slop/require-readable-spacing": {
-      "count": 7
-    },
-    "import/consistent-type-specifier-style": {
-      "count": 2
-    },
-    "typescript/array-type": {
-      "count": 2
-    },
-    "typescript/no-import-type-side-effects": {
-      "count": 1
-    },
     "typescript/strict-boolean-expressions": {
       "count": 2
     }
@@ -10090,11 +9849,6 @@
     },
     "unicorn/consistent-function-scoping": {
       "count": 14
-    }
-  },
-  "packages/awaitly/src/streaming/backpressure.ts": {
-    "anti-slop/require-readable-spacing": {
-      "count": 1
     }
   },
   "packages/awaitly/src/streaming/index.ts": {
@@ -10355,16 +10109,19 @@
     }
   },
   "packages/awaitly/src/tagged-error.ts": {
+    "anti-slop/no-runtime-typeof": {
+      "count": 1
+    },
+    "anti-slop/no-unknown-returns": {
+      "count": 2
+    },
+    "anti-slop/no-unsafe-dictionary-type": {
+      "count": 1
+    },
     "complexity": {
       "count": 1
     },
     "import/consistent-type-specifier-style": {
-      "count": 1
-    },
-    "oxc/branches-sharing-code": {
-      "count": 1
-    },
-    "prefer-object-has-own": {
       "count": 1
     },
     "typescript/array-type": {
@@ -10376,20 +10133,11 @@
     "typescript/no-invalid-void-type": {
       "count": 1
     },
-    "typescript/no-misused-spread": {
-      "count": 1
-    },
-    "typescript/no-unnecessary-condition": {
-      "count": 1
-    },
     "typescript/no-unsafe-argument": {
       "count": 1
     },
-    "typescript/no-unsafe-assignment": {
-      "count": 4
-    },
     "typescript/no-unsafe-type-assertion": {
-      "count": 6
+      "count": 5
     },
     "typescript/strict-boolean-expressions": {
       "count": 2
@@ -10581,7 +10329,7 @@
       "count": 1
     },
     "typescript/no-non-null-assertion": {
-      "count": 19
+      "count": 18
     },
     "typescript/no-unnecessary-condition": {
       "count": 1
@@ -11181,6 +10929,12 @@
     }
   },
   "packages/awaitly/src/workflow/standard-schema.ts": {
+    "anti-slop/no-unknown-parameters": {
+      "count": 1
+    },
+    "anti-slop/no-unsafe-dictionary-type": {
+      "count": 1
+    },
     "typescript/no-duplicate-type-constituents": {
       "count": 1
     }
@@ -12327,9 +12081,6 @@
     }
   },
   "scripts/consumer-smoke.mjs": {
-    "anti-slop/no-conditional-empty-object-spread": {
-      "count": 1
-    },
     "anti-slop/require-readable-spacing": {
       "count": 14
     },

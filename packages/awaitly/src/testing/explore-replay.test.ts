@@ -7,6 +7,7 @@ import { createWorkflow, err } from "../index";
 import type { AsyncResult } from "../index";
 import { exploreWorkflow } from "../testing-entry";
 import { unused, loads, turns } from "./explore-fixtures";
+import { replay } from "./explore-search";
 
 /** Collects garbage now. A new context sees the flag, whatever this process started with. */
 function collect(): void {
@@ -15,6 +16,26 @@ function collect(): void {
 }
 
 const returning = (id: string) => () => id;
+
+it.each([
+  ["times that swap", ["2026-12-20T12:00:00.001Z", "2026-12-20T12:00:00.002Z"], false],
+  ["other values that swap", ["a1", "a2"], true],
+])("compares the order of runs: %s", (_name, values, isRejected) => {
+  const move = { label: "go", id: "go" };
+  const first = replay([]);
+  values.forEach((value) => { first.saw("saved", new Map([["at", value]])); });
+  first.pick([move]);
+
+  const second = replay(first.taken);
+  values.toReversed().forEach((value) => { second.saw("saved", new Map([["at", value]])); });
+  const again = () => second.pick([move]);
+
+  if (isRejected) {
+    expect(again).toThrow("in a different order");
+  } else {
+    expect(again()).toBe(move);
+  }
+});
 
 describe("exploreWorkflow replay", () => {
   describe("when one dep has several calls at once", () => {

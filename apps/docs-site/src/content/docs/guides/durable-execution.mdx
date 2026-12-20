@@ -313,6 +313,11 @@ match, so the check never produces a false rejection, but it also cannot detect 
 particular edit for those steps. Bump `version` if you reorder calls whose arguments
 aren't serializable.
 
+Steps that run in parallel can start in another order each time. For a checkpoint from such
+a run, awaitly compares each step's key and arguments, whatever its position, and treats a key
+it has not seen as a new step. It does the same once a step that failed runs again, because the
+workflow can take another branch from there.
+
 ### Handling version mismatch
 
 Two safe next actions:
@@ -452,6 +457,8 @@ const result = await durable.run(
 );
 ```
 
+A step runs again if the process crashes before its result is saved. Give calls such as payments an idempotency key of their own, so the provider returns the first result.
+
 ## Helper Methods
 
 ```typescript
@@ -464,11 +471,11 @@ const canResume = await durable.hasState(store, 'order-123');
 // Delete persisted state (cancel resume capability)
 const deleted = await durable.deleteState(store, 'order-123');
 
-// List pending workflows (use options for pagination — don't load the world)
+// List pending workflows, the newest 100 unless you set a limit
 const pending = await durable.listPending(store);
-const page = await durable.listPending(store, { limit: 50, offset: 0, orderBy: 'updatedAt', orderDir: 'desc' });
+const orders = await durable.listPending(store, { prefix: 'order-', limit: 50 });
 
-// Bulk delete (best-effort; uses store.deleteMany when present)
+// Bulk delete (best-effort, `concurrency` at a time)
 const { deleted: n } = await durable.deleteStates(store, ids, { concurrency: 10, continueOnError: true });
 
 // Clear all workflow state (uses store.clear() when present, else paginated delete)
@@ -489,8 +496,11 @@ A workflow instance has an `id` and persists progress (keyed steps / resume stat
 
 ```typescript
 // On startup (or on a schedule): discover and run pending workflows
-const pendingIds = await durable.listPending(store);
-for (const id of pendingIds) {
+const pending = await durable.listPending(store);
+for (const { id } of pending) {
+  // Rows that awaitly keeps for itself
+  if (id.startsWith('idem:') || id.startsWith('__awaitly_')) continue;
+
   const result = await durable.run(deps, workflowFn, { id, store });
   if (!result.ok) {
     console.error(`Workflow ${id} failed:`, result.error);
@@ -503,6 +513,18 @@ for (const id of pendingIds) {
 - **Discover**: list non-complete ids via `durable.listPending(store)` or a custom query with metadata (e.g. status, updatedAt).
 - **Claim/lock**: so multiple workers don't run the same id (e.g. Postgres `SELECT ... FOR UPDATE SKIP LOCKED`, or a Mongo/Redis claim pattern). This is adapter/application logic, not in core Awaitly.
 - **Trigger**: pull (sweep pending) vs push (enqueue id, then worker runs). `durable.run` is the execution primitive either way.
+
+**Or use the engine:** `createEngine({ store, workflows })` from `awaitly/durable` queues and polls for you. To run several engines on one store, turn on its leases, as in `postgres({ url, lock: {} })`. Each engine then takes a job's lease before running it, so one job runs on one engine, and a job whose worker crashed is picked up once its lease expires. The Postgres, MongoDB and libSQL stores renew a lease while its job runs. If your own store has no `renew`, set `durableDefaults: { lockTtlMs }` longer than the job takes, because a job that outlasts its lease is stopped and run again from its last saved step. A job that returns an error is marked `failed` and not run again. Jobs that share an `idempotencyKey` run one at a time: while one runs, the others wait, and then take its answer. Without leases, run one engine.
+
+The store also holds rows that are not workflows. Ids that start with `idem:` hold the results of idempotency keys, and ids that start with `__awaitly_` hold awaitly's own notes, such as which jobs ended in the last hour. Skip both when you read `durable.listPending(store)` yourself. `engine.enqueue` refuses an `id` that starts with either.
+
+Stores that share a table keep their rows apart with a `prefix`. Choose prefixes where none starts with another: a store with the prefix `team:` also lists and clears the rows of `team:west:`.
+
+Create the store once and pass the same object to every run. Ids and idempotency keys belong to a store, so each customer can have a database of their own with the same ids in it. Within one process, awaitly knows that two runs are on the same store when they use the same store object: a second run of an `id` gets `CONCURRENT_EXECUTION`, and a second run with an `idempotencyKey` shares the first one's result. Through two objects for one database, only leases keep both from running.
+
+An `idempotencyKey` belongs to the workflow that first runs with it. If that run fails, run the same `id` again to resume it. Another `id` with that key gets `CONCURRENT_EXECUTION` until the first completes, so that finished steps are not repeated. If the process crashes, the same `id` can run again once its lease, or `lockTtlMs` on a store without leases, is up. Return JSON values from a workflow with a key: `durable.run` returns a `PERSISTENCE_ERROR` for a result that JSON cannot hold or would change, such as one with a `bigint`, a `Date`, a function or a class instance. Its `cause` names the field. A field that is `undefined` is fine, but it is missing from the result that a retry gets.
+
+The Postgres, MongoDB and libSQL stores check the lease as part of each write, so a save that was held up cannot land after another worker has taken over. Postgres and libSQL time a lease by the database's clock. MongoDB times it by the clocks of the workers, so keep those in sync, as NTP does. MongoDB uses a transaction for the write, which needs a replica set. Put `replicaSet=<name>` in the URL so that the store finds the primary after an election. On a standalone MongoDB server, and in a store of your own without `writeUnderLease`, awaitly checks the lease just before it writes, so a worker that stalls between the two can still save late or report a job complete a second time. A step that is running when its lease is lost can still run twice, so give calls such as payments an idempotency key of their own.
 
 **Listing pending work:** Do not load the world into memory. `durable.listPending(store, options)` takes `{ prefix?, limit? }` and returns `Array<{ id, updatedAt }>`. It delegates straight to `store.list(options)`. Example: `const pending = await durable.listPending(store, { limit: 50 });`.
 

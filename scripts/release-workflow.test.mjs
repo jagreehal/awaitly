@@ -59,7 +59,7 @@ test('fault-test services are isolated from the developer MongoDB endpoint', () 
   const compose = read('docker-compose.yml');
   assert.equal(compose.name, 'awaitly-validation');
   assert.deepEqual(compose.services.postgres.ports, ['127.0.0.1:55432:5432']);
-  assert.deepEqual(compose.services['mongo-recovery'].ports, ['127.0.0.1:57017:27017']);
+  assert.deepEqual(compose.services['mongo-recovery'].ports, ['127.0.0.1:57017:57017']);
   for (const service of Object.values(compose.services)) {
     assert.ok(service.healthcheck);
     assert.ok(!service.external);

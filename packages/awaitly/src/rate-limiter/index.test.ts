@@ -11,6 +11,89 @@ import {
 } from ".";
 import { ok, err, type Result } from "../core";
 
+describe("limits that would let nothing through, or everything", () => {
+  it.each([
+    ["an infinite rate", () => createRateLimiter("api", { maxPerSecond: Infinity })],
+    ["an infinite refill rate", () => createCostBasedRateLimiter("cost", { tokensPerSecond: Infinity })],
+    ["no concurrent calls", () => createConcurrencyLimiter("db", { maxConcurrent: 0 })],
+    ["a limit that is not a number", () => createFixedWindowLimiter("api", { limit: Number.NaN })],
+    ["a window that is not a number", () => createFixedWindowLimiter("api", { limit: 1, windowMs: Number.NaN })],
+    ["a window that never ends", () => createFixedWindowLimiter("api", { limit: 1, windowMs: Infinity })],
+  ])("refuses %s", (_kind, create) => {
+    expect(create).toThrow(RangeError);
+  });
+});
+
+it.each([
+  ["token bucket", () => createRateLimiter("api", { maxPerSecond: 1, burstCapacity: 1, strategy: "reject" })],
+  ["cost-based", () => createCostBasedRateLimiter("api", { tokensPerSecond: 1, maxTokens: 1, strategy: "reject" })],
+  ["fixed window", () => createFixedWindowLimiter("api", { limit: 1, windowMs: 1000, strategy: "reject" })],
+])("goes on as before when the system clock is put back (%s)", async (_kind, create) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 3_600_000 });
+
+  try {
+    const limiter = create();
+    vi.setSystemTime(0);
+    expect(await limiter.execute(() => "first")).toBe("first");
+    vi.setSystemTime(1000);
+    expect(await limiter.execute(() => "second")).toBe("second");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("sleeps through a wait that is longer than a timer can be", async () => {
+  vi.useFakeTimers();
+  const timer = vi.spyOn(globalThis, "setTimeout");
+
+  try {
+    const limiter = createRateLimiter("api", { maxPerSecond: 0.0000003 });
+    await limiter.execute(() => "first");
+    void limiter.execute(() => "second");
+    expect(timer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 2 ** 31 - 1);
+  } finally {
+    timer.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+describe("the cost of an operation", () => {
+  it("rejects a NaN token capacity before it can queue requests indefinitely", () => {
+    expect(() => createCostBasedRateLimiter("cost", {
+      tokensPerSecond: 1,
+      maxTokens: Number.NaN,
+    })).toThrow(RangeError);
+  });
+
+  it("cannot be limited without a refill rate, as calls would wait for ever", () => {
+    expect(() => createCostBasedRateLimiter("cost", { tokensPerSecond: 0, maxTokens: 1 })).toThrow(RangeError);
+  });
+
+  it.each([-10, Number.NaN, Infinity])("cannot be %s", async (cost) => {
+    const fixed = createFixedWindowLimiter("fixed", { limit: Infinity, strategy: "reject" });
+    const costBased = createCostBasedRateLimiter("cost", { tokensPerSecond: 1, maxTokens: Infinity, strategy: "reject" });
+
+    for (const limiter of [fixed, costBased]) {
+      await expect(limiter.execute(() => "ran", cost)).rejects.toThrow(RangeError);
+      await expect(limiter.executeResult(() => ok("ran"), cost)).rejects.toThrow(RangeError);
+    }
+  });
+
+  it("rejects an infinite cost as invalid even when the fixed window has a finite limit", async () => {
+    const limiter = createFixedWindowLimiter("fixed", { limit: 1 });
+
+    const outcomes = await Promise.allSettled([
+      limiter.execute(() => "ran", Infinity),
+      limiter.executeResult(() => ok("ran"), Infinity),
+    ]);
+
+    expect(outcomes).toEqual([
+      { status: "rejected", reason: expect.any(RangeError) },
+      { status: "rejected", reason: expect.any(RangeError) },
+    ]);
+  });
+});
+
 describe("Rate Limiter", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -21,6 +104,16 @@ describe("Rate Limiter", () => {
   });
 
   describe("createRateLimiter", () => {
+    it("admits one operation at a fractional rate with the default burst", async () => {
+      const limiter = createRateLimiter("api", { maxPerSecond: 0.25, strategy: "reject" });
+
+      await expect(limiter.execute(() => "ran")).resolves.toBe("ran");
+    });
+
+    it.each([{ maxPerSecond: 1, burstCapacity: 0.5 }, { maxPerSecond: 0 }])("refuses %o, as no operation would ever run", (config) => {
+      expect(() => createRateLimiter("api", config)).toThrow(RangeError);
+    });
+
     it("should create a rate limiter instance", () => {
       const limiter = createRateLimiter("api", { maxPerSecond: 10 });
       expect(limiter).toBeDefined();
@@ -198,6 +291,14 @@ describe("Rate Limiter", () => {
       expect(result).toBe("success");
     });
 
+    it("rounds a fraction down", () => {
+      const limiter = createConcurrencyLimiter("db", { maxConcurrent: 1.5 });
+      void limiter.execute(() => new Promise(() => {}));
+      void limiter.execute(() => new Promise(() => {}));
+
+      expect(limiter.getStats()).toMatchObject({ activeCount: 1, queueSize: 1 });
+    });
+
     it("should track active count", async () => {
       const limiter = createConcurrencyLimiter("db", { maxConcurrent: 5 });
 
@@ -336,6 +437,56 @@ describe("Rate Limiter", () => {
     });
   });
 
+  describe("reset with calls in progress", () => {
+    it("keeps the concurrency limit", async () => {
+      const limiter = createConcurrencyLimiter("db", { maxConcurrent: 1 });
+      const finish: Array<() => void> = [];
+      const operation = () => new Promise<void>((resolve) => { finish.push(resolve); });
+
+      const first = limiter.execute(operation);
+      await vi.advanceTimersByTimeAsync(0);
+      limiter.reset();
+      finish[0]();
+      await first;
+      expect(limiter.getStats().activeCount).toBe(0);
+
+      void limiter.execute(operation);
+      void limiter.execute(operation);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finish).toHaveLength(2);
+    });
+
+    it.each([
+      ["token bucket", () => createRateLimiter("api", { maxPerSecond: 1, burstCapacity: 1 })],
+      ["fixed window", () => createFixedWindowLimiter("api", { limit: 1, windowMs: 1000 })],
+      ["cost based", () => createCostBasedRateLimiter("api", { tokensPerSecond: 1, maxTokens: 1 })],
+    ])("lets a waiting call through a %s limiter", async (_, create) => {
+      const limiter = create();
+      await limiter.execute(() => 1);
+      const waiting = vi.fn<(n: number) => void>();
+      void limiter.execute(() => 2).then(waiting);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting).not.toHaveBeenCalled();
+
+      limiter.reset();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting).toHaveBeenCalledWith(2);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Each reset lets one call through, and those still waiting keep one timer each.
+      void Promise.all([3, 4, 5].map((n) => limiter.execute(() => n).then(waiting)));
+      limiter.reset();
+      limiter.reset();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(limiter.getStats().waitingCount).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(waiting).toHaveBeenCalledWith(5);
+      expect(limiter.getStats().waitingCount).toBe(0);
+    });
+  });
+
   describe("createConcurrencyLimiter.executeResult", () => {
     it("should execute Result-returning operations", async () => {
       const limiter = createConcurrencyLimiter("db", { maxConcurrent: 5 });
@@ -399,6 +550,34 @@ describe("Rate Limiter", () => {
       const result = await limiter.execute(() => "success");
       expect(result).toBe("success");
       expect(limiter.concurrency).toBeUndefined();
+    });
+
+    it("spaces out queued operation starts after a long-running operation", async () => {
+      vi.useFakeTimers({ now: 0 });
+
+      try {
+        const limiter = createCombinedLimiter("api", {
+          rate: { maxPerSecond: 1, burstCapacity: 1 },
+          concurrency: { maxConcurrent: 1 },
+        });
+
+        const starts: Array<number> = [];
+
+        const first = limiter.execute(() => new Promise<void>((resolve) => {
+          setTimeout(resolve, 3000);
+        }));
+
+        const recordStart = () => { starts.push(Date.now()); };
+        const second = limiter.execute(recordStart);
+        const third = limiter.execute(recordStart);
+
+        await vi.advanceTimersByTimeAsync(4000);
+        await Promise.all([first, second, third]);
+
+        expect(starts).toEqual([3000, 4000]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("should work with only concurrency limiting", async () => {
@@ -478,6 +657,19 @@ describe("Rate Limiter", () => {
   });
 
   describe("createFixedWindowLimiter", () => {
+    it("reports the time left in a window that starts with the question", () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+
+      try {
+        const limiter = createFixedWindowLimiter("api", { limit: 1, windowMs: 1000 });
+        vi.setSystemTime(Date.now() + 1000);
+
+        expect(limiter.getStats().remainingMs).toBe(1000);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("should create a fixed window limiter instance", () => {
       const limiter = createFixedWindowLimiter("api", {
         limit: 10,

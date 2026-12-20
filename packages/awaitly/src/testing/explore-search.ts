@@ -43,7 +43,8 @@ const nameOf = ({ options, index }: Choice): string => {
   return options.filter((o) => o.label === label).length > 1 ? id : label;
 };
 
-export const pathOf = (taken: ReadonlyArray<Choice>): string => taken.map((c) => nameOf(c)).join(" → ");
+/** An option without a label is one where nothing happens. */
+export const pathOf = (taken: ReadonlyArray<Choice>): string => taken.flatMap((c) => nameOf(c) || []).join(" → ");
 
 const notDeterministic = (difference: string): Error =>
   new Error(`the workflow is not deterministic: after the same path, ${difference}`);
@@ -61,12 +62,19 @@ const withoutDigits = (value: string): string => value.replaceAll(/\d/g, "");
 const displaced = (was: ReadonlyArray<string>, is: ReadonlyArray<string>): boolean =>
   was.some((value, i) => /[a-z]/i.test(value) && i < is.length && withoutDigits(value) !== withoutDigits(is[i]) && is.includes(value));
 
+/** An ISO date or milliseconds since 1970: the next run can have the same one somewhere else. */
+const isTime = (value: string): boolean => /\d{4}-\d{2}-\d{2}T\d{2}:|\b\d{13}\b/.test(value);
+
+/** The values that `other` has too, in order. */
+const inBoth = (list: ReadonlyArray<string>, other: ReadonlyArray<string>): Array<string> =>
+  list.filter((value) => other.includes(value) && !isTime(value));
+
 /** Whether the values both lists have come in another order. A value only one has is new in every run, such as a random id. */
 function permuted(before: ReadonlyArray<string>, now: ReadonlyArray<string>): boolean {
   const [was, is] = [numbered(before), numbered(now)];
-  const shared = is.filter((value) => was.includes(value));
+  const shared = inBoth(is, was);
 
-  return displaced(was, is) || was.filter((value) => is.includes(value)).some((value, i) => value !== shared[i]);
+  return displaced(was, is) || inBoth(was, is).some((value, i) => value !== shared[i]);
 }
 
 /** Whether the same things were done in another order. Compares a place at a time, because a call can have both new values and the same ones. */
