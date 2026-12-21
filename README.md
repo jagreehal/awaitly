@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="brand/awaitly-animated-morph.svg" alt="awaitly logo" width="120" height="120">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/awaitly-animated-morph-dark.svg">
+    <img src="brand/awaitly-animated-morph.svg" alt="awaitly logo" width="120" height="120">
+  </picture>
 </p>
 
 <h1 align="center">awaitly</h1>
