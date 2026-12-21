@@ -20,7 +20,8 @@ function nameOf(body: string): string {
   resetIdCounter();
   const results = analyzeWorkflowSource(HEAD + body);
   expect(results).toHaveLength(1);
-  return results[0]!.root.workflowName;
+
+  return results[0].root.workflowName;
 }
 
 describe("run/durable.run workflow naming", () => {
@@ -57,6 +58,32 @@ export const outcome = durable.run({ loadBatch }, async ({ step, deps }) => {
   return await step("loadBatch", () => deps.loadBatch("b"));
 }, { id: "checkout-123" });`)
     ).toBe("checkout-123");
+  });
+
+  it("ignores a name option on durable.run, which traces by its id", () => {
+    expect(
+      nameOf(`
+export const outcome = durable.run({ loadBatch }, async ({ step, deps }) => {
+  return await step("loadBatch", () => deps.loadBatch("b"));
+}, { id: "checkout-123", name: "other" });`)
+    ).toBe("checkout-123");
+  });
+
+  it("names a run by its name option", () => {
+    expect(
+      nameOf(`
+await run({ loadBatch }, async (s) => s.loadBatch("b"), { name: "settle" });`)
+    ).toBe("settle");
+  });
+
+  it("reads name on run through a namespace spelled durable", () => {
+    resetIdCounter();
+    const results = analyzeWorkflowSource(`
+import * as durable from "awaitly";
+const loadBatch = async (id: string) => durable.ok({ id });
+await durable.run({ loadBatch }, async (s) => s.loadBatch("b"), { name: "settle" });`);
+
+    expect(results.map((r) => r.root.workflowName)).toEqual(["settle"]);
   });
 
   it("still falls back to run@file:line for an anonymous call", () => {

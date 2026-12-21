@@ -172,13 +172,14 @@ Canonical awaitly slug: workflow-unreadable-iterable
 
 ### `workflow-unnamed-trace` \{#workflow-unnamed-trace\}
 
-Require a name on every run() and createWorkflow(), so its OpenTelemetry span is not a bare "run".
+Require a name on every run() and createWorkflow(), so its OpenTelemetry span is not a bare "run". Only a literal `telemetry: false` keeps a run quiet: options the rule can't read count as traced.
 
 - **ESLint rule:** `awaitly/workflow-unnamed-trace`
 - **Analyzer:** `awaitly-analyze --doctor` strict rules `unnamed-trace`
 
 ```text
-This run traces as a bare 'run' span. Pass { workflowName: '...' } after the callback, or a named function.
+This run traces as a bare 'run' span. Pass { name: '...' } after the callback, or a named function.
+This run traces as a bare 'run' span: an empty name overrides the callback's name. Pass { name: '...' }.
 This workflow traces as a bare 'run' span: the runtime cannot see the variable name. Pass the name first: createWorkflow('checkout', deps).
 ```
 

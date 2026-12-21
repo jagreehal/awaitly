@@ -169,6 +169,8 @@ export interface AnalysisContext {
   boundSteps?: BoundStepsInfo;
   /** Names bound to a Lambda DurableContext (handler or child-context parameter) */
   durableContexts?: ReadonlySet<string>;
+  /** The callback's whole-context parameter, `ctx` in `async (ctx) => ...`: the only root `ctx.step` reads count on */
+  contextParam?: Node;
 }
 
 /**

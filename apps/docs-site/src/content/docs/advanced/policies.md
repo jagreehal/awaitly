@@ -39,7 +39,7 @@ const result = await run(
     await s.notify(to);
     return ok(undefined);
   },
-  { workflowName: 'checkout' }
+  { name: 'checkout' }
 );
 
 // Same wrappers in a workflow deps object

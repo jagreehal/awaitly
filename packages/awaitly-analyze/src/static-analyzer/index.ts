@@ -15,10 +15,12 @@ import { extname } from "path";
 
 // Type-only imports - erased at compile time, no runtime dependency
 // These provide type checking without creating a runtime dependency on ts-morph
-import type { SourceFile, Project, Node, ObjectLiteralElementLike } from "ts-morph";
+import type { CallExpression, SourceFile, Project, Node, ObjectLiteralElementLike } from "ts-morph";
 import type * as ts from "typescript";
 import { loadTsMorph, loadTypescript } from "../ts-morph-loader";
 import { deriveIdFromExpression } from "../derive-id";
+import { depKeyOf, memberText, staticMember, unwrapExpression } from "./static-member";
+import { bindingOf, canBeStep, isStepBinding, isStepDep } from "./step-binding";
 
 import {
   extractFunctionName,
@@ -492,7 +494,7 @@ function analyzeWorkflowCall(
       !invocations.some(
         (invocation) =>
           isAnonymousFunction(invocation.callbackArg) &&
-          invocationTraced(optionsObject, invocation)
+          invocationTraced(workflowInfo.optionsArgument, invocation)
       )
     ) {
       unnamedTrace = undefined;
@@ -803,6 +805,8 @@ function analyzeCallback(
       context.stepNames.add(stepParamInfo.stepAlias);
     } else if (stepParamInfo.name) {
       context.stepNames.add(stepParamInfo.name);
+      // `async (ctx) => ctx.step(...)`: the callback's first argument is the whole context.
+      context.contextParam = Node.isArrowFunction(callback) || Node.isFunctionExpression(callback) ? callback.getParameters()[0] : undefined;
     }
     // Workflow bound steps: ({ steps }) or ({ steps: { getUser } })
     if (stepParamInfo.stepsAlias || stepParamInfo.stepsBareAliases) {
@@ -1210,19 +1214,6 @@ function isAssignmentOperator(operator: string): boolean {
   return ASSIGNMENT_OPERATORS.has(operator);
 }
 
-function unwrapExpression(node: Node): Node {
-  const { Node } = loadTsMorph();
-  let current = node;
-  while (
-    Node.isParenthesizedExpression(current) ||
-    Node.isAsExpression(current) ||
-    Node.isNonNullExpression(current)
-  ) {
-    current = current.getExpression();
-  }
-  return current;
-}
-
 function analyzeCallbackArgument(
   node: Node,
   opts: Required<AnalyzerOptions>,
@@ -1268,7 +1259,7 @@ interface StepMethodHandlerArgs {
 /** step.withResource(): step node plus acquire/use/release extraction. */
 function analyzeStepWithResourceCall(h: StepMethodHandlerArgs): StaticStepNode {
   const { Node } = loadTsMorph();
-  const stepNode = analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, {
+  const stepNode = analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context, {
     displayCallee: "step.withResource",
   });
   stepNode.stepKind = "withResource";
@@ -1295,7 +1286,7 @@ function analyzeStepWorkflowCall(h: StepMethodHandlerArgs): StaticFlowNode {
   const getterResults = h.args[1]
     ? analyzeCallbackArgument(h.args[1], h.opts, h.warnings, h.stats, h.sagaContext, h.context)
     : [];
-  const stepNode = analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, {
+  const stepNode = analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context, {
     displayCallee: "step.workflow",
   });
   if (getterResults.length === 0) return stepNode;
@@ -1316,21 +1307,21 @@ const STEP_METHOD_HANDLERS: Record<
   (h: StepMethodHandlerArgs) => StaticFlowNode | undefined
 > = {
   sleep: (h) => analyzeStepSleepCall(h.node, h.args, h.opts, h.stats),
-  retry: (h) => analyzeStepRetryCall(h.node, h.args, h.opts, h.warnings, h.stats),
-  withTimeout: (h) => analyzeStepTimeoutCall(h.node, h.args, h.opts, h.warnings, h.stats),
-  try: (h) => analyzeStepTryCall(h.node, h.args, h.opts, h.warnings, h.stats),
-  fromResult: (h) => analyzeStepFromResultCall(h.node, h.args, h.opts, h.warnings, h.stats),
+  retry: (h) => analyzeStepRetryCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context),
+  withTimeout: (h) => analyzeStepTimeoutCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context),
+  try: (h) => analyzeStepTryCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context),
+  fromResult: (h) => analyzeStepFromResultCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context),
   withFallback: (h) =>
-    analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, { displayCallee: "step.withFallback" }),
+    analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context, { displayCallee: "step.withFallback" }),
   withResource: analyzeStepWithResourceCall,
   workflow: analyzeStepWorkflowCall,
   // Effect-style ergonomics methods
-  run: (h) => analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, { displayCallee: "step.run" }),
+  run: (h) => analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context, { displayCallee: "step.run" }),
   andThen: (h) =>
-    analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, { displayCallee: "step.andThen" }),
+    analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context, { displayCallee: "step.andThen" }),
   match: (h) =>
-    analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, { displayCallee: "step.match" }),
-  map: (h) => analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, { displayCallee: "step.map" }),
+    analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context, { displayCallee: "step.match" }),
+  map: (h) => analyzeStepCall(h.node, h.args, h.opts, h.warnings, h.stats, h.context, { displayCallee: "step.map" }),
   // Parallel / race / iteration
   all: (h) => analyzeParallelCall(h.node, h.args, "all", h.opts, h.warnings, h.stats, h.sagaContext, h.context),
   allSettled: (h) =>
@@ -1360,21 +1351,21 @@ function analyzeCallExpression(
   if (!Node.isCallExpression(node)) return undefined;
 
   const expression = node.getExpression();
-  const callee = expression.getText();
+  // step["retry"] is step.retry: compare callees with bracket keys read as dots.
+  const callee = memberText(expression);
+  const member = staticMember(expression);
   const args = node.getArguments();
 
   // Calls on a Lambda DurableContext: context.step/wait/parallel/map/... and
   // the context.promise combinators. Checked first so context.map is not
   // mistaken for Array.prototype.map below.
-  if (context.durableContexts && Node.isPropertyAccessExpression(expression)) {
-    const receiver = expression.getExpression();
-    const isCombinator =
-      Node.isPropertyAccessExpression(receiver) &&
-      receiver.getName() === "promise" &&
-      context.durableContexts.has(receiver.getExpression().getText());
+  if (context.durableContexts && member) {
+    const receiver = member.object;
+    const promiseOf = staticMember(receiver);
+    const isCombinator = promiseOf?.name === "promise" && context.durableContexts.has(promiseOf.object.getText());
     if (isCombinator || context.durableContexts.has(receiver.getText())) {
       const durableContexts = context.durableContexts;
-      const analyzed = analyzeDurableOperation(node, expression.getName(), args, isCombinator, {
+      const analyzed = analyzeDurableOperation(node, member.name, args, isCombinator, {
         opts,
         stats,
         analyzeCallback: (fn, contextParam) =>
@@ -1425,10 +1416,11 @@ function analyzeCallExpression(
   // object named like the step param can't be misread; the classic escape
   // hatch (s, { step }) still routes through stepNames below.
   if (context.boundSteps) {
-    if (Node.isPropertyAccessExpression(expression)) {
-      const objText = expression.getExpression().getText();
-      if (context.boundSteps.objectNames.has(objText)) {
-        return analyzeBoundStepCall(node, expression.getName(), opts, stats);
+    if (member) {
+      const objText = memberText(member.object);
+      // A local that shadows `steps` is not the callback's bound steps.
+      if (context.boundSteps.objectNames.has(objText) && canBeStep(bindingOf(member.object), context)) {
+        return analyzeBoundStepCall(node, member.name, opts, stats);
       }
     } else if (Node.isIdentifier(expression)) {
       const depKey = context.boundSteps.bareAliases.get(callee);
@@ -1439,20 +1431,21 @@ function analyzeCallExpression(
   }
 
   // Check for step calls using custom step parameter names
-  const isStepCall = isStepFunctionCall(callee, context);
+  // A local that shadows `ctx` is not the workflow's `ctx.step`.
+  const isStepCall = isStepBinding(expression, context);
 
   // step() call (regular workflow) - use context to match custom parameter names
   if (isStepCall) {
-    return analyzeStepCall(node, args, opts, warnings, stats);
+    return analyzeStepCall(node, args, opts, warnings, stats, context);
   }
 
   // step.<method>() calls — dispatched via STEP_METHOD_HANDLERS. Matches the
   // property access structurally: the object must be a known step name and
   // the method a registered handler.
-  if (Node.isPropertyAccessExpression(expression)) {
-    const objectName = expression.getExpression().getText();
-    if (context.stepNames.has(objectName)) {
-      const handler = STEP_METHOD_HANDLERS[expression.getName()];
+  if (member) {
+    if (isStepBinding(member.object, context)) {
+      // step["toString"] must not reach Object.prototype.
+      const handler = Object.hasOwn(STEP_METHOD_HANDLERS, member.name) ? STEP_METHOD_HANDLERS[member.name] : undefined;
       if (handler) {
         return handler({ node, args, opts, warnings, stats, sagaContext, context });
       }
@@ -1563,19 +1556,6 @@ function analyzeBoundStepCall(
   return stepNode;
 }
 
-/**
- * Check if a callee represents a step function call.
- * Matches: step, s (custom param), runStep (alias), etc.
- * Does NOT match: obj.step (property access on non-step object)
- */
-function isStepFunctionCall(callee: string, context: AnalysisContext): boolean {
-  // Direct step call - check if callee is in the stepNames set from context
-  if (context.stepNames.has(callee)) {
-    return true;
-  }
-
-  return false;
-}
 
 /**
  * Analyze step.sleep() call.
@@ -1719,6 +1699,7 @@ function analyzeStepCall(
   opts: Required<AnalyzerOptions>,
   warnings: AnalysisWarning[],
   stats: AnalysisStats,
+  context: AnalysisContext,
   stepCallOptions?: { displayCallee: string }
 ): StaticStepNode {
   const { Node } = loadTsMorph();
@@ -1769,9 +1750,8 @@ function analyzeStepCall(
   if (operationArg) {
     // Check for step.dep('name', fn) wrapper first
     if (Node.isCallExpression(operationArg)) {
-      const calleeExpr = operationArg.getExpression();
-      // Match step.dep() pattern
-      if (Node.isPropertyAccessExpression(calleeExpr) && calleeExpr.getName() === "dep") {
+      // Match step.dep() pattern: `dep` on this call's own step binding, not service["dep"]().
+      if (isStepDep(operationArg, context)) {
         const depArgs = operationArg.getArguments();
         // step.dep('depName', fn) - extract dep name from first arg
         if (depArgs[0] && Node.isStringLiteral(depArgs[0])) {
@@ -1795,7 +1775,7 @@ function analyzeStepCall(
 
       if (Node.isCallExpression(body)) {
         // Arrow function with expression body: () => deps.fetchUser(id)
-        stepNode.callee = body.getExpression().getText();
+        stepNode.callee = memberText(body.getExpression());
         innerCallNode = body;
       } else if (Node.isBlock(body)) {
         // Block body: () => { return deps.fetchUser(id); }
@@ -1805,7 +1785,7 @@ function analyzeStepCall(
           if (Node.isReturnStatement(stmt)) {
             const returnExpr = stmt.getExpression();
             if (returnExpr && Node.isCallExpression(returnExpr)) {
-              stepNode.callee = returnExpr.getExpression().getText();
+              stepNode.callee = memberText(returnExpr.getExpression());
               innerCallNode = returnExpr;
               break;
             }
@@ -1829,14 +1809,11 @@ function analyzeStepCall(
       // Try to detect dep source from callee pattern: deps.xxx() or ctx.deps.xxx().
       // `deps` is the callback's unmanaged view of the deps object.
       if (!stepNode.depSource && stepNode.callee) {
-        const depMatch = stepNode.callee.match(/^(?:deps|ctx\.deps)\.([a-zA-Z_$][a-zA-Z0-9_$]*)/);
-        if (depMatch) {
-          stepNode.depSource = depMatch[1];
-        }
+        stepNode.depSource = depKeyOf(stepNode.callee);
       }
     } else if (Node.isCallExpression(operationArg)) {
       // step(fetchUser(id)) - direct call
-      stepNode.callee = operationArg.getExpression().getText();
+      stepNode.callee = memberText(operationArg.getExpression());
       innerCallNode = operationArg;
     } else {
       // step(someResult) - passing a result directly
@@ -1932,11 +1909,8 @@ function extractCtxRefReads(fnNode: Node): { reads: string[]; paramIndices: numb
 
   fnNode.forEachDescendant((descendant) => {
     if (!Node.isCallExpression(descendant)) return;
-    const callee = descendant.getExpression();
-    if (!Node.isPropertyAccessExpression(callee)) return;
-    const propName = callee.getName();
-    const obj = callee.getExpression();
-    if (propName !== "ref" || obj.getText() !== "ctx") return;
+    const ref = staticMember(descendant.getExpression());
+    if (ref?.name !== "ref" || ref.object.getText() !== "ctx") return;
     const refArgs = descendant.getArguments();
     if (!refArgs[0] || !Node.isStringLiteral(refArgs[0])) return;
 
@@ -1945,8 +1919,8 @@ function extractCtxRefReads(fnNode: Node): { reads: string[]; paramIndices: numb
     let node: Node | undefined = descendant.getParent();
     while (node) {
       if (Node.isCallExpression(node)) {
-        const calleeText = node.getExpression().getText();
-        if (calleeText.startsWith("deps.") || calleeText.startsWith("ctx.deps.")) {
+        const calleeText = memberText(node.getExpression());
+        if (depKeyOf(calleeText) !== undefined) {
           const args = node.getArguments();
           const idx = args.findIndex((arg) => nodeContains(arg, descendant));
           if (idx >= 0) paramIndex = idx;
@@ -1971,7 +1945,8 @@ function analyzeStepRetryCall(
   args: Node[],
   opts: Required<AnalyzerOptions>,
   _warnings: AnalysisWarning[],
-  stats: AnalysisStats
+  stats: AnalysisStats,
+  context: AnalysisContext
 ): StaticStepNode {
   const { Node } = loadTsMorph();
   stats.totalSteps++;
@@ -1990,7 +1965,7 @@ function analyzeStepRetryCall(
   }
 
   // Unwrap step.dep('name', fn) so we get callee/depSource from the inner operation
-  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1]);
+  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1], context);
   const operationCallee = operationArg ? extractCallee(operationArg) : undefined;
   const innerCallNode = operationArg ? getInnerCallNodeFromOperation(operationArg) : undefined;
 
@@ -2061,7 +2036,8 @@ function analyzeStepTimeoutCall(
   args: Node[],
   opts: Required<AnalyzerOptions>,
   _warnings: AnalysisWarning[],
-  stats: AnalysisStats
+  stats: AnalysisStats,
+  context: AnalysisContext
 ): StaticStepNode {
   const { Node } = loadTsMorph();
   stats.totalSteps++;
@@ -2079,7 +2055,7 @@ function analyzeStepTimeoutCall(
     }
   }
 
-  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1]);
+  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1], context);
   const operationCallee = operationArg ? extractCallee(operationArg) : undefined;
   const innerCallNode = operationArg ? getInnerCallNodeFromOperation(operationArg) : undefined;
 
@@ -2138,7 +2114,8 @@ function analyzeStepTryCall(
   args: Node[],
   opts: Required<AnalyzerOptions>,
   _warnings: AnalysisWarning[],
-  stats: AnalysisStats
+  stats: AnalysisStats,
+  context: AnalysisContext
 ): StaticStepNode {
   const { Node } = loadTsMorph();
   stats.totalSteps++;
@@ -2156,7 +2133,7 @@ function analyzeStepTryCall(
     }
   }
 
-  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1]);
+  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1], context);
   const operationCallee = operationArg ? extractCallee(operationArg) : undefined;
   const innerCallNode = operationArg ? getInnerCallNodeFromOperation(operationArg) : undefined;
 
@@ -2214,7 +2191,8 @@ function analyzeStepFromResultCall(
   args: Node[],
   opts: Required<AnalyzerOptions>,
   _warnings: AnalysisWarning[],
-  stats: AnalysisStats
+  stats: AnalysisStats,
+  context: AnalysisContext
 ): StaticStepNode {
   const { Node } = loadTsMorph();
   stats.totalSteps++;
@@ -2232,7 +2210,7 @@ function analyzeStepFromResultCall(
     }
   }
 
-  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1]);
+  const { operation: operationArg, depSourceOverride } = unwrapStepDepOperation(args[1], context);
   const operationCallee = operationArg ? extractCallee(operationArg) : undefined;
   const innerCallNode = operationArg ? getInnerCallNodeFromOperation(operationArg) : undefined;
 
@@ -2552,7 +2530,10 @@ function analyzeStepForEachCall(
         // Simple form: run: (item) => deps.processItem(item) — extract implicit step so Mermaid shows a step inside the loop
         const forEachPrefix = `forEach.${loopNode.loopId ?? "forEach"}.`;
         const implicitStep = tryExtractImplicitStep(init, opts, stats, forEachPrefix);
-        if (implicitStep && !isStepHelperCallee(implicitStep.callee, context)) {
+        // `run: () => helper.retry(...)` with `const helper = step` is a step call, not an implicit one.
+        const direct = directCall(init);
+        const callsStep = direct !== undefined && callsStepBinding(direct.getExpression(), context);
+        if (implicitStep && !callsStep) {
           if (!implicitStep.depSource && implicitStep.callee) {
             implicitStep.depSource = extractFunctionName(implicitStep.callee);
           }
@@ -2714,8 +2695,9 @@ function extractBranchBody(
 
   // Check for step.arm() wrapper
   if (Node.isCallExpression(init)) {
-    const callee = init.getExpression();
-    if (Node.isPropertyAccessExpression(callee) && callee.getName() === "arm") {
+    const arm = staticMember(init.getExpression());
+    // `arm` on this workflow's step binding, not service["arm"](...).
+    if (arm?.name === "arm" && isStepBinding(arm.object, context)) {
       // step.arm({ fn: ..., errors: [...] }) or step.arm(() => ...)
       const armArgs = init.getArguments();
       if (armArgs[0]) {
@@ -2756,7 +2738,7 @@ function extractBranchBody(
     // An arm that calls steps itself runs them; only a plain dep call is drawn as one step.
     const callsStep = init
       .getDescendantsOfKind(SyntaxKind.CallExpression)
-      .some((call) => isStepHelperCallee(call.getExpression().getText(), context));
+      .some((call) => callsStepBinding(call.getExpression(), context));
 
     if (callsStep) {
       return analyzeNode(init.getBody(), opts, warnings, stats, sagaContext, context);
@@ -2832,15 +2814,10 @@ function wrapInStepNode(
   let depSource: string | undefined;
 
   if (Node.isCallExpression(node)) {
-    callee = node.getExpression().getText();
+    callee = memberText(node.getExpression());
     // Try to detect dep source from callee pattern: deps.xxx() or ctx.deps.xxx()
-    const depMatch = callee.match(/^(?:deps|ctx\.deps)\.([a-zA-Z_$][a-zA-Z0-9_$]*)/);
-    if (depMatch) {
-      depSource = depMatch[1];
-      name = depMatch[1];
-    } else {
-      name = callee;
-    }
+    depSource = depKeyOf(callee);
+    name = depSource ?? callee;
   } else {
     callee = node.getText();
     name = callee;
@@ -2867,13 +2844,13 @@ function extractCalleeFromResourceCallback(node: Node): string | undefined {
   const { Node } = loadTsMorph();
   if (Node.isArrowFunction(node)) {
     const body = node.getBody();
-    if (Node.isCallExpression(body)) return body.getExpression().getText();
+    if (Node.isCallExpression(body)) return memberText(body.getExpression());
     if (Node.isBlock(body)) {
       const stmts = body.getStatements();
       if (stmts.length === 0) return "inline";
       if (stmts.length === 1 && Node.isReturnStatement(stmts[0])) {
         const expr = stmts[0].getExpression();
-        if (expr && Node.isCallExpression(expr)) return expr.getExpression().getText();
+        if (expr && Node.isCallExpression(expr)) return memberText(expr.getExpression());
       }
       return "inline";
     }
@@ -2885,23 +2862,19 @@ function extractCalleeFromResourceCallback(node: Node): string | undefined {
     if (stmts.length === 0) return "inline";
     if (stmts.length === 1 && Node.isReturnStatement(stmts[0])) {
       const expr = stmts[0].getExpression();
-      if (expr && Node.isCallExpression(expr)) return expr.getExpression().getText();
+      if (expr && Node.isCallExpression(expr)) return memberText(expr.getExpression());
     }
     return "inline";
   }
   return undefined;
 }
 
-/**
- * True when a forEach `run` body is a step helper (`step.retry`, `step()`, ...)
- * rather than a dep call (`deps.processItem`).
- */
-function isStepHelperCallee(callee: string | undefined, context: AnalysisContext): boolean {
-  if (!callee) return false;
-  const dot = callee.lastIndexOf(".");
-  return dot === -1
-    ? context.stepNames.has(callee)
-    : context.stepNames.has(callee.slice(0, dot)) && callee.slice(dot + 1) in STEP_METHOD_HANDLERS;
+/** Whether a callee goes through a step binding: `helper(...)` with `const helper = ctx.step`, or a helper such as `step.retry(...)`. */
+function callsStepBinding(callee: Node, context: AnalysisContext): boolean {
+  const member = staticMember(callee);
+  const isHelper = member !== undefined && Object.hasOwn(STEP_METHOD_HANDLERS, member.name) && isStepBinding(member.object, context);
+
+  return isHelper || isStepBinding(callee, context);
 }
 
 /** The runtime runs each operation of a named step.all as the step `group.key`; an unnamed group's are plain promises. */
@@ -2954,7 +2927,6 @@ function tryExtractImplicitStep(
   stats: AnalysisStats,
   scopePrefix?: string
 ): StaticStepNode | undefined {
-  const { Node } = loadTsMorph();
   const makeStep = (
     name: string,
     callee: string,
@@ -2968,34 +2940,33 @@ function tryExtractImplicitStep(
     name,
   });
 
-  // Check if it's an arrow function with a call expression body
+  const call = directCall(node);
+
+  if (call === undefined) {
+    return undefined;
+  }
+
+  const callee = memberText(call.getExpression());
+  stats.totalSteps++;
+
+  return makeStep(extractFunctionName(callee), callee, call);
+}
+
+/** The one call a callback is: `() => f(x)` or `function () { return f(x); }`. */
+function directCall(node: Node): CallExpression | undefined {
+  const { Node } = loadTsMorph();
+
   if (Node.isArrowFunction(node)) {
     const body = node.getBody();
-    if (Node.isCallExpression(body)) {
-      const callee = body.getExpression().getText();
-      const name = extractFunctionName(callee);
-      stats.totalSteps++;
-      return makeStep(name, callee, body);
-    }
+
+    return Node.isCallExpression(body) ? body : undefined;
   }
 
-  // Check if it's a function expression with a single return statement
-  if (Node.isFunctionExpression(node)) {
-    const body = node.getBody();
-    if (!Node.isBlock(body)) return undefined;
-    const statements = body.getStatements();
-    if (statements.length === 1 && Node.isReturnStatement(statements[0])) {
-      const expr = statements[0].getExpression();
-      if (expr && Node.isCallExpression(expr)) {
-        const callee = expr.getExpression().getText();
-        const name = extractFunctionName(callee);
-        stats.totalSteps++;
-        return makeStep(name, callee, expr);
-      }
-    }
-  }
+  const body = Node.isFunctionExpression(node) ? node.getBody() : undefined;
+  const statements = body && Node.isBlock(body) ? body.getStatements() : [];
+  const returned = statements.length === 1 && Node.isReturnStatement(statements[0]) ? statements[0].getExpression() : undefined;
 
-  return undefined;
+  return returned && Node.isCallExpression(returned) ? returned : undefined;
 }
 
 function analyzeAllAsyncCall(
@@ -3052,7 +3023,7 @@ function analyzeAllAsyncCall(
       } else if (Node.isCallExpression(element)) {
         // Treat direct call expressions as implicit steps
         // e.g., allAsync([deps.fetchPosts(id), deps.fetchFriends(id)])
-        const callee = element.getExpression().getText();
+        const callee = memberText(element.getExpression());
         const name = extractFunctionName(callee);
         stats.totalSteps++;
         const implicitStep: StaticStepNode = {
@@ -3155,7 +3126,7 @@ function analyzeAnyAsyncCall(
       // Those calls are the racers, so treat each as an implicit step the way
       // allAsync's array form already does; otherwise the race has no children.
       if (Node.isCallExpression(element)) {
-        const callee = element.getExpression().getText();
+        const callee = memberText(element.getExpression());
         const name = extractFunctionName(callee);
         stats.totalSteps++;
         raceNode.children.push({
@@ -3204,7 +3175,7 @@ function analyzeStreamCall(
     id: generateId(),
     type: "stream",
     streamType,
-    callee: node.getExpression().getText(),
+    callee: memberText(node.getExpression()),
     location: opts.includeLocations ? getLocation(node) : undefined,
   };
 
@@ -3329,7 +3300,7 @@ function extractSagaStepOptions(optionsNode: Node): {
         const body = init.getBody();
         if (Node.isCallExpression(body)) {
           // Concise arrow: () => deps.cancelOrder()
-          result.compensationCallee = body.getExpression().getText();
+          result.compensationCallee = memberText(body.getExpression());
         } else if (Node.isBlock(body)) {
           // Block body: () => { return deps.cancelOrder(); }
           // Find return statement and extract call expression
@@ -3339,7 +3310,7 @@ function extractSagaStepOptions(optionsNode: Node): {
           if (returnStmt && Node.isReturnStatement(returnStmt)) {
             const expr = returnStmt.getExpression();
             if (expr && Node.isCallExpression(expr)) {
-              result.compensationCallee = expr.getExpression().getText();
+              result.compensationCallee = memberText(expr.getExpression());
             }
           }
           if (!result.compensationCallee) {
@@ -3347,11 +3318,11 @@ function extractSagaStepOptions(optionsNode: Node): {
               .getDescendants()
               .filter((descendant) => Node.isCallExpression(descendant));
             const dependencyCall = calls.find((call) =>
-              call.getExpression().getText().startsWith("deps."),
+              depKeyOf(memberText(call.getExpression())) !== undefined,
             );
             const call = dependencyCall ?? calls[0];
             if (call && Node.isCallExpression(call)) {
-              result.compensationCallee = call.getExpression().getText();
+              result.compensationCallee = memberText(call.getExpression());
             }
           }
         }
@@ -3500,17 +3471,17 @@ function extractStepIfInfo(
     return undefined;
   }
 
-  const callee = conditionExpr.getExpression();
-  if (!Node.isPropertyAccessExpression(callee)) {
+  const callee = staticMember(conditionExpr.getExpression());
+  if (!callee) {
     return undefined;
   }
 
-  const propName = callee.getName();
-  const obj = callee.getExpression();
+  const propName = callee.name;
+  const obj = callee.object;
 
   // Check if it's step.if or step.label (or s.if, s.label, etc.)
   // step.label is an alias for step.if - both create DecisionNode
-  if ((propName !== "if" && propName !== "label") || !context.stepNames.has(obj.getText())) {
+  if ((propName !== "if" && propName !== "label") || !isStepBinding(obj, context)) {
     return undefined;
   }
 
@@ -4025,14 +3996,14 @@ function extractCallee(node: Node): string {
   if (Node.isArrowFunction(node) || Node.isFunctionExpression(node)) {
     const body = node.getBody();
     if (Node.isCallExpression(body)) {
-      return body.getExpression().getText();
+      return memberText(body.getExpression());
     }
     if (Node.isBlock(body)) {
       for (const stmt of body.getStatements()) {
         if (Node.isReturnStatement(stmt)) {
           const expr = stmt.getExpression();
           if (expr && Node.isCallExpression(expr)) {
-            return expr.getExpression().getText();
+            return memberText(expr.getExpression());
           }
           break;
         }
@@ -4041,7 +4012,7 @@ function extractCallee(node: Node): string {
     return body?.getText() ?? "<unknown>";
   }
   if (Node.isCallExpression(node)) {
-    return node.getExpression().getText();
+    return memberText(node.getExpression());
   }
   return node.getText();
 }
@@ -4050,12 +4021,11 @@ function extractCallee(node: Node): string {
  * Unwrap step.dep('name', fn) so retry/withTimeout/try/fromResult get callee and depSource from the inner operation.
  * Returns the inner operation node and optional depSource from the wrapper's first argument.
  */
-function unwrapStepDepOperation(operationArg: Node | undefined): { operation: Node | undefined; depSourceOverride?: string } {
+function unwrapStepDepOperation(operationArg: Node | undefined, context: AnalysisContext): { operation: Node | undefined; depSourceOverride?: string } {
   if (!operationArg) return { operation: undefined };
   const { Node } = loadTsMorph();
   if (!Node.isCallExpression(operationArg)) return { operation: operationArg };
-  const calleeExpr = operationArg.getExpression();
-  if (!Node.isPropertyAccessExpression(calleeExpr) || calleeExpr.getName() !== "dep") {
+  if (!isStepDep(operationArg, context)) {
     return { operation: operationArg };
   }
   const depArgs = operationArg.getArguments();
@@ -4098,9 +4068,7 @@ function getInnerCallNodeFromOperation(operationArg: Node): Node | undefined {
  * Normalize callee to depSource (e.g. deps.fetchUser -> fetchUser) for grouping. Keeps callee as full expression.
  */
 function normalizeCalleeToDepSource(callee: string | undefined): string | undefined {
-  if (!callee) return undefined;
-  const m = callee.match(/^(?:deps|ctx\.deps)\.([a-zA-Z_$][a-zA-Z0-9_$]*)/);
-  return m ? m[1] : undefined;
+  return depKeyOf(callee);
 }
 
 function wrapInSequence(

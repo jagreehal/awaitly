@@ -37,7 +37,7 @@ Use awaitly-analyze to understand workflow structure **without execution**. Entr
 - A step assigned to an earlier variable (`payee = await step(...)`) is a step. With `??=`, `||=` or `&&=` it sits in a conditional, since the right side may not run.
 - Saga rollback paths follow control flow. Steps on different branches of an `if` or `switch` never undo each other, a step after a branch that breaks or returns runs only on the other branch, and switch fallthrough carries a case's steps into the next case.
 - The deps-first callback receives bound steps first and the workflow context second: `run(deps, async (s) => s.loadBatch())`, or `run(deps, async (s, { step }) => step('loadBatch', ...))` for the classic `step`. Steps are named by their id in both. A step awaited inline as an argument (`s.validateUser(await s.getUser(id))`, `s.getUser((await s.getOrder(id)).userId)`) is detected and ordered before the call that consumes it.
-- **Workflow names**: `ir.root.workflowName` for a `run`/`durable.run` call comes from a string-literal `workflowName` option (the name its spans carry), then the enclosing function (`export function runBatch()`, `const settleInvoices = async () =>`), then a string-literal durable `id`, and only falls back to `run@file:line` for a genuinely anonymous call. Generated `*.types.ts` filenames follow that name.
+- **Workflow names**: `ir.root.workflowName` for a `run`/`durable.run` call comes from a string-literal `name` option, or its alias `workflowName` (the name its spans carry; `durable.run` reads only `workflowName`), then the enclosing function (`export function runBatch()`, `const settleInvoices = async () =>`), then a string-literal durable `id`, and only falls back to `run@file:line` for a genuinely anonymous call. Generated `*.types.ts` filenames follow that name.
 
 ### Strict mode and step IDs
 - In strict mode, agents **MUST** ensure every step call uses a **static string literal** as the first argument (ID or name). See awaitly-patterns skill.
@@ -176,7 +176,7 @@ For options (direction, showDataFlow, etc.), consult package types (`MermaidOpti
 
 - `validateStrict(ir, options)` returns a validation result; use `formatDiagnostics(result)` for human-readable output.
 - **Invariant:** Strict mode expects step calls to use a **string as the first argument** (ID or name). Legacy `step(fn, opts)` or missing step IDs trigger diagnostics. For full rule list and options, consult package types (`StrictValidationResult`, `StrictRule`).
-- `unnamed-trace` (slug `workflow-unnamed-trace`) warns when a workflow's OpenTelemetry span will be a bare `run`: `const checkout = createWorkflow(deps)` or an inline `run()` callback with no `workflowName`. `ir.root.unnamedTrace` holds the call form to name, and the diagnostic's `fix` gives the exact call. Runs with `telemetry: false` stay quiet.
+- `unnamed-trace` (slug `workflow-unnamed-trace`) warns when a workflow's OpenTelemetry span will be a bare `run`: `const checkout = createWorkflow(deps)` or an inline `run()` callback with no `name`. `ir.root.unnamedTrace` holds the call form to name, and the diagnostic's `fix` gives the exact call. Only a literal `telemetry: false` keeps a run quiet: options it can't read count as traced.
 - `timeout-without-signal` (slug `step-timeout-signal`) warns when a step retries after a timeout without `signal: true`; `retry-without-predicate` (slug `step-retry-predicate`) warns when a retry has no `retryIf`/`shouldRetry`.
 - `ir.root.durable` is `true` for `durable.run` workflows.
 

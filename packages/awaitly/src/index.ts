@@ -197,6 +197,7 @@ export {
   type RunOptions,
   type RunOptionsWithCatch,
   type RunOptionsWithoutCatch,
+  type RunNaming,
   type WorkflowEvent,
   type ScopeType,
   type TimeoutOptions,

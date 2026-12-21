@@ -114,7 +114,7 @@ await sdk.shutdown();
 
 | Span | Created for |
 | --- | --- |
-| `run <workflow>` | `run()` and `workflow.run()`. The name comes from `run(fn, { workflowName: 'checkout' })`, `run(deps, fn, { workflowName: 'checkout' })`, `createWorkflow('checkout', deps)`, or else a named callback (`run(async function checkout() {...})`). An inline arrow gives plain `run`, and awaitly warns once while an SDK is recording. The variable you assign to doesn't count: `const checkout = createWorkflow(deps)` traces as `run`, since the runtime never sees `checkout`. `awaitly-analyze --doctor` flags these runs and suggests the name to pass, and the `awaitly/workflow-unnamed-trace` lint rule flags them in ESLint or oxlint. Minifiers rename functions, so pass `workflowName` in minified builds |
+| `run <workflow>` | `run()` and `workflow.run()`. The name comes from `run(fn, { name: 'checkout' })`, `run(deps, fn, { name: 'checkout' })`, `createWorkflow('checkout', deps)`, or else a named callback (`run(async function checkout() {...})`). An inline arrow gives plain `run`, and awaitly warns once while an SDK is recording. The variable you assign to doesn't count: `const checkout = createWorkflow(deps)` traces as `run`, since the runtime never sees `checkout`. `awaitly-analyze --doctor` flags these runs and suggests the name to pass, and the `awaitly/workflow-unnamed-trace` lint rule flags them in ESLint or oxlint. Minifiers rename functions, so pass `name` in minified builds |
 | `step <name>` | Steps, including the error-mapping variants |
 | `attempt <name>` | Each physical attempt, once retry is configured |
 | `parallel <name>` | `step.all()` |
@@ -299,7 +299,7 @@ const provider = new BasicTracerProvider({
 context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
 trace.setGlobalTracerProvider(provider);
 
-await run(work, { workflowName: 'checkout' });
+await run(work, { name: 'checkout' });
 await provider.forceFlush();
 
 const names = exporter.getFinishedSpans().map((span) => span.name);

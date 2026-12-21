@@ -109,7 +109,9 @@ npx awaitly-analyze ./src/workflows/checkout.ts --dev --port=5000
 
 ## What the analyzer reads
 
-- Workflow calls: `createWorkflow(...)`, `run(deps, fn)`, `run(fn)`, `runSaga(...)`, and `durable.run(deps, fn, options)` — including through an import alias, and whether the workflow is invoked with `.run()` or `.runWithState()`.
+- Workflow calls: `createWorkflow(...)`, `run(deps, fn)`, `run(fn)`, `runSaga(...)`, and `durable.run(deps, fn, options)`, through an import alias or a local barrel (`export { run } from 'awaitly'`, `export * from 'awaitly'`), and whether the workflow is invoked with `.run()` or `.runWithState()`.
+- Bracket access reads like dot access: `aw['run']`, `workflow['runWithState']`, `step['retry']`, `deps['load-user']`.
+- A callback that takes the whole context: `async (ctx) => ctx.step('load', ...)`, `const { step } = ctx`, and `const alias = ctx`.
 - Deps-first callbacks, with bound steps (`run(deps, async (s) => s.loadBatch())`) and the classic `step` from the second parameter (`run(deps, async (s, { step }) => step('loadBatch', ...))`).
 - Step IDs from `step('id', fn, opts)` as canonical names.
 - Workflow and step docs from `description` and `markdown`.
@@ -146,7 +148,7 @@ export const checkout = (cartId: string) =>
       const receipt = await steps.sendReceipt(cart.email);
       return { kind: 'paid' as const, cart, payment, receipt };
     },
-    { workflowName: 'checkout' },
+    { name: 'checkout' },
   );
 ```
 

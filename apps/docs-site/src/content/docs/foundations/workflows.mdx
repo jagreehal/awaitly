@@ -105,12 +105,12 @@ const result = await run({ fetchUser, sendEmail }, async (s) => {
   const user = await s.fetchUser('1');
   await s.sendEmail(user.email);
   return user;
-}, { workflowName: 'welcomeUser' });
+}, { name: 'welcomeUser' });
 // result.error is: { type: 'NOT_FOUND' } | { type: 'EMAIL_FAILED' } | UnexpectedError
 ```
 
 <Aside type="caution" title="No catchUnexpected on the deps-first form">
-`run(deps, fn, options)` accepts `onError`, `onEvent`, `workflowId`, `workflowName`,
+`run(deps, fn, options)` accepts `onError`, `onEvent`, `workflowId`, `name`,
 and `context`, but **not** `catchUnexpected`. Deps-first runs always carry
 `UnexpectedError`. To close the union, use `createWorkflow(name, deps, { catchUnexpected })`
 or `run.strict`, where you supply `E` yourself:

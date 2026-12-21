@@ -1556,6 +1556,29 @@ async function run() {
       }
     });
 
+    it("picks a bracket-key dep over an earlier call in a compensation", () => {
+      const source = `
+        const orderSaga = createSagaWorkflow("saga", {});
+
+        async function run() {
+          return await orderSaga(async ({ saga, deps }) => {
+            return await saga.step('Create Order', () => deps.createOrder(), {
+              compensate: async () => {
+                log();
+                await deps['release-order']();
+              },
+            });
+          });
+        }
+      `;
+
+      const children = analyzeWorkflowSource(source)[0]?.root.children ?? [];
+      const nodes = children[0]?.type === "sequence" ? children[0].children : children;
+      const sagaStep = nodes.find((node) => node.type === "saga-step");
+
+      expect(sagaStep?.type === "saga-step" ? sagaStep.compensationCallee : undefined).toBe('deps["release-order"]');
+    });
+
     it("should extract description and markdown from saga.step options", () => {
       const source = `
         const orderSaga = createSagaWorkflow("saga", {});

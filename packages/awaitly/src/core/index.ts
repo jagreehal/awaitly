@@ -2416,7 +2416,14 @@ export type DeclaredGraph =
       }>;
     };
 
-export type RunOptionsWithCatch<E, C = void> = {
+/** How a run is named: its OpenTelemetry span (`run checkout`) and the `workflowName` on every event it emits. */
+export type RunNaming = {
+  name?: string | undefined;
+  /** Alias for `name`, which wins when both are set. */
+  workflowName?: string | undefined;
+};
+
+export type RunOptionsWithCatch<E, C = void> = RunNaming & {
   /**
    * Handler for expected errors.
    * Called when a step fails with a known error type.
@@ -2441,11 +2448,6 @@ export type RunOptionsWithCatch<E, C = void> = {
    * Useful for correlating logs across distributed systems.
    */
   workflowId?: string | undefined;
-  /**
-   * Human-readable workflow name included on emitted events.
-   * Useful for observability and visualization.
-   */
-  workflowName?: string | undefined;
   /**
    * Arbitrary context object passed to onEvent and onError.
    * Useful for passing request IDs, user IDs, or loggers.
@@ -2477,7 +2479,7 @@ export type RunOptionsWithCatch<E, C = void> = {
   _traceRunSpan?: boolean | undefined;
 };
 
-export type RunOptionsWithoutCatch<E, C = void> = {
+export type RunOptionsWithoutCatch<E, C = void> = RunNaming & {
   /**
    * Handler for expected errors AND unexpected errors.
    * Unexpected errors will be wrapped in `UnexpectedError`.
@@ -2492,11 +2494,6 @@ export type RunOptionsWithoutCatch<E, C = void> = {
   onEvent?: ((event: WorkflowEvent<E | UnexpectedError, C>, ctx: C) => void) | undefined;
   catchUnexpected?: undefined;
   workflowId?: string | undefined;
-  /**
-   * Human-readable workflow name included on emitted events.
-   * Useful for observability and visualization.
-   */
-  workflowName?: string | undefined;
   context?: C | undefined;
   /**
    * Declared workflow graph for strict runtime validation.
@@ -2939,11 +2936,10 @@ function runFn<T, E = never, C = void>(
   fn: (context: {
     step: [E] extends [never] ? RunStep<unknown> : RunStep<E>;
   }) => Promise<T> | T,
-  options?: {
+  options?: RunNaming & {
     onError?: (error: E | UnexpectedError, stepName?: string, ctx?: C) => void;
     onEvent?: (event: WorkflowEvent<E | UnexpectedError, C>, ctx: C) => void;
     workflowId?: string;
-    workflowName?: string;
     context?: C;
     graph?: DeclaredGraph;
     telemetry?: boolean;
@@ -2998,7 +2994,7 @@ function runFn<
         : RunStep<NoInfer<E>>;
     }
   ) => Promise<T> | T,
-  options: {
+  options: RunNaming & {
     /**
      * Maps uncaught exceptions to your own type, replacing `UnexpectedError`
      * in the result union. Deps errors are still inferred as usual.
@@ -3007,7 +3003,6 @@ function runFn<
     onError?: (error: NoInfer<E> | U, stepName?: string, ctx?: C) => void;
     onEvent?: (event: WorkflowEvent<NoInfer<E> | U, C>, ctx: C) => void;
     workflowId?: string;
-    workflowName?: string;
     context?: C;
     graph?: DeclaredGraph;
     telemetry?: boolean;
@@ -3050,7 +3045,7 @@ function runFn<
         : RunStep<NoInfer<E>>;
     }
   ) => Promise<T> | T,
-  options?: {
+  options?: RunNaming & {
     onError?: (
       error: NoInfer<E> | UnexpectedError,
       stepName?: string,
@@ -3061,7 +3056,6 @@ function runFn<
       ctx: C
     ) => void;
     workflowId?: string;
-    workflowName?: string;
     context?: C;
     graph?: DeclaredGraph;
     telemetry?: boolean;
@@ -3124,7 +3118,8 @@ async function runFn<T, E, C = void>(
     onEvent,
     catchUnexpected,
     workflowId: providedWorkflowId,
-    workflowName,
+    name: runName,
+    workflowName: aliasName,
     context,
     graph,
     telemetry,
@@ -3136,6 +3131,7 @@ async function runFn<T, E, C = void>(
     ? (options as RunOptions<E, C>)
     : ({} as RunOptions<E, C>);
 
+  const workflowName = runName ?? aliasName;
   const clock = optionsClock ?? systemClock;
 
   const workflowId = providedWorkflowId ?? crypto.randomUUID();
@@ -5435,12 +5431,11 @@ async function runFn<T, E, C = void>(
  */
 export const runInternal: <T, E, U = UnexpectedError, C = void>(
   fn: (context: { step: RunStep<E> }) => Promise<T> | T,
-  options?: {
+  options?: RunNaming & {
     catchUnexpected?: (cause: unknown) => U;
     onEvent?: (event: WorkflowEvent<E | U, C>, ctx: C) => void;
     onError?: (error: E | U, stepName?: string, ctx?: C) => void;
     workflowId?: string;
-    workflowName?: string;
     telemetry?: boolean;
     context?: C;
   }
@@ -5452,7 +5447,7 @@ export const runInternal: <T, E, U = UnexpectedError, C = void>(
  */
 const runStrict = <T, E, C = void>(
   fn: (context: { step: RunStep<E> }) => Promise<T> | T,
-  options: {
+  options: RunNaming & {
     onError?: (error: E, stepName?: string, ctx?: C) => void;
     /**
      * Listener for workflow events (start, success, error, step events).

@@ -305,9 +305,9 @@ const RESULT_OUTCOME: SpanOptions<ResultLike> = {
 };
 
 /**
- * A run with no `workflowName` takes its callback's name, so
+ * A run with no `name` takes its callback's name, so
  * `run(async function checkout() {...})` traces as `run checkout`. Minifiers
- * rename functions, so minified builds should pass `workflowName`.
+ * rename functions, so minified builds should pass `name`.
  */
 // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
 export function inferRunName(fn: Function): string | undefined {
@@ -327,8 +327,8 @@ function warnUnnamedRun(): void {
   warnedUnnamedRun = true;
   console.warn(
     "[awaitly] A run was traced without a name, so its span is just 'run'. " +
-      "Name it: run(fn, { workflowName: 'checkout' }), " +
-      "run(deps, fn, { workflowName: 'checkout' }), " +
+      "Name it: run(fn, { name: 'checkout' }), " +
+      "run(deps, fn, { name: 'checkout' }), " +
       "createWorkflow('checkout', deps), or pass a named function.",
   );
 }

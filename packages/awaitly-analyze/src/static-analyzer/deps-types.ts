@@ -10,6 +10,7 @@
 import type { Node } from "ts-morph";
 import type * as ts from "typescript";
 import { loadTsMorph, loadTypescript } from "../ts-morph-loader";
+import { staticMember } from "./static-member";
 
 import { extractErrorNamesFromFunctionType, extractResultLike } from "../type-extractor";
 import {
@@ -88,11 +89,11 @@ function findWorkflowRefInDep(init: Node): string | undefined {
   const visit = (node: Node): void => {
     if (found) return;
     if (Node.isCallExpression(node)) {
-      const expr = node.getExpression();
-      if (Node.isPropertyAccessExpression(expr)) {
-        const method = expr.getName();
+      const member = staticMember(node.getExpression());
+      if (member) {
+        const method = member.name;
         if (method === "run" || method === "runWithState") {
-          const target = expr.getExpression();
+          const target = member.object;
           if (Node.isIdentifier(target)) {
             found = target.getText();
             return;

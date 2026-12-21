@@ -64,12 +64,12 @@ run({ getUser }, async (s) => s.getUser(id));
 createWorkflow({ getUser }).run(async ({ steps }) => steps.getUser(id));
 
 // GOOD
-run({ getUser }, async (s) => s.getUser(id), { workflowName: 'loadUser' });
+run({ getUser }, async (s) => s.getUser(id), { name: 'loadUser' });
 run({ getUser }, async function loadUser(s) { return s.getUser(id); });
 createWorkflow('loadUser', { getUser });
 ```
 
-The rule checks a workflow when the same file creates and runs it.
+The rule checks a workflow when the same file creates and runs it. It reports every run that can trace, so only a literal `telemetry: false` keeps it quiet: options it can't read count as traced.
 
 ### `awaitly/step-require-id` (error)
 
