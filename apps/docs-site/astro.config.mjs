@@ -59,7 +59,8 @@ export default defineConfig({
       ],
       favicon: '/favicon.svg',
       logo: {
-        src: './public/logo-animated.svg',
+        light: './public/logo-animated.svg',
+        dark: './public/logo-animated-dark.svg',
         alt: 'awaitly',
       },
       customCss: ['./src/styles/global.css', './src/styles/landing.css'],
