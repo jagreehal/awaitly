@@ -517,7 +517,7 @@ export type StaticFlowNode =
  * (from options or deps). They are undefined for `run()` / `runSaga()`.
  */
 /** A call form whose traces are a bare `run` span, as the fix should name it. */
-export type UnnamedTraceForm = "createWorkflow(deps)" | "run(fn)" | "run(deps, fn)" | "workflowName: ''";
+export type UnnamedTraceForm = "createWorkflow(deps)" | "run(fn)" | "run(deps, fn)" | "run.strict(fn)" | "workflowName: ''";
 
 export interface StaticWorkflowNode extends StaticBaseNode {
   type: "workflow";
@@ -953,9 +953,27 @@ export function getStaticChildren(
  * - "makePayment" → "makePayment"
  */
 export function extractFunctionName(callee: string): string {
-  if (!callee) return "";
-  const parts = callee.split(".");
-  return parts[parts.length - 1];
+  if (!callee) {
+    return "";
+  }
+
+  // `deps["billing.load"]` names "billing.load", not the text after its last dot.
+  const quoted = TRAILING_KEY.exec(callee)?.[1];
+  const key = quoted === undefined ? undefined : decodeJsonKey(quoted);
+
+  return key ?? callee.split(".").at(-1) ?? callee;
+}
+
+/** A bracket key the analyzer wrote with JSON.stringify; JSON escapes only. */
+export const JSON_KEY = String.raw`"(?:[^"\\]|\\["\\/bfnrt]|\\u[\dA-Fa-f]{4})*"`;
+
+const TRAILING_KEY = new RegExp(`\\[(${JSON_KEY})\\]$`);
+
+/** A quoted key as JSON reads it, or undefined for raw source JSON would reject (a literal tab). */
+export function decodeJsonKey(quoted: string): string | undefined {
+  const hasControlChar = Array.from({ length: quoted.length }, (_, i) => quoted.charCodeAt(i)).some((code) => code < 0x20);
+
+  return hasControlChar ? undefined : String(JSON.parse(quoted));
 }
 
 /**

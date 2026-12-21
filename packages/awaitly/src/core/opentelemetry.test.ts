@@ -274,14 +274,16 @@ describe('automatic OpenTelemetry tracing', () => {
   });
 
   it('keeps workflow compensation inside the run span', async () => {
-    const workflow = createWorkflow('workflow-saga', {});
+    const workflow = createWorkflow('workflow-saga', {
+      chargeCard: async () => err({ type: 'CARD_DECLINED' as const }),
+    });
 
-    const result = await workflow.run(async ({ step }) => {
+    const result = await workflow.run(async ({ step, deps }) => {
       await step('reserve-stock', async () => ok('reservation-1'), {
         compensate: async () => ok(undefined),
       });
 
-      return step('charge-card', async () => err({ type: 'CARD_DECLINED' }));
+      return step('charge-card', () => deps.chargeCard());
     });
 
     expect(result.ok).toBe(false);
@@ -460,6 +462,10 @@ describe('automatic OpenTelemetry tracing', () => {
     await createWorkflow({ load: async () => ok('yes') }).run(
       async ({ step, deps }) => step('load', () => deps.load()),
     );
+    await run(async () => 'yes', { name: 'byOption' });
+    await run(async function ignored() { return 'yes'; }, { name: 'byOption', workflowName: 'legacy' });
+    await run(async () => 'yes', { workflowName: 'legacy' });
+    await run.strict(async () => 'yes', { name: 'strict', catchUnexpected: () => ({ type: 'UNEXPECTED' as const }) });
     await provider.forceFlush();
 
     const runNames = exporter
@@ -473,6 +479,10 @@ describe('automatic OpenTelemetry tracing', () => {
       'run loadUser',
       'run refund',
       'run',
+      'run byOption',
+      'run byOption',
+      'run legacy',
+      'run strict',
     ]);
   });
 
@@ -481,13 +491,14 @@ describe('automatic OpenTelemetry tracing', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     try {
-      await run(async () => 'named', { workflowName: 'checkout' });
+      await run(async () => 'named', { name: 'checkout' });
+      await run(async () => 'legacy', { workflowName: 'checkout' });
       expect(warn).not.toHaveBeenCalled();
 
       await run(async () => 'a');
       await run(async () => 'b');
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0]?.[0]).toContain("workflowName: 'checkout'");
+      expect(warn.mock.calls[0]?.[0]).toContain("name: 'checkout'");
     } finally {
       warn.mockRestore();
     }

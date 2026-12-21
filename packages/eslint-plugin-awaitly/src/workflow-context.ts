@@ -1,23 +1,14 @@
 import type { SourceCode } from 'eslint';
-import { findVariable } from './bindings.js';
+import { findVariable, staticPropertyName } from './bindings.js';
+
+export { staticPropertyName };
 import type {
   ArrowFunctionExpression,
   Identifier,
   FunctionDeclaration,
-  FunctionExpression,
-  MemberExpression,
-  Node,
+  FunctionExpression,  Node,
   Pattern,
-  Property,
 } from 'estree';
-
-/** Only literal property names are knowable without evaluating user code. */
-export function staticPropertyName(node: MemberExpression | Property): string | undefined {
-  const key = node.type === 'MemberExpression' ? node.property : node.key;
-  if (!node.computed && key.type === 'Identifier') return key.name;
-  if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
-  return undefined;
-}
 
 type FunctionNode = ArrowFunctionExpression | FunctionExpression | FunctionDeclaration;
 

@@ -8,8 +8,11 @@
  */
 
 // Type-only imports - erased at compile time, no runtime dependency
-import type { SourceFile, Node, CallExpression } from "ts-morph";
+import type { SourceFile, Node, CallExpression, Identifier } from "ts-morph";
 import { loadTsMorph } from "../ts-morph-loader";
+import { staticMember, unwrapExpression } from "./static-member";
+import { readOption, readWorkflowName, telemetryOff, knownOff, propertyKey } from "./option-value";
+import { bindsImport } from "./import-origin";
 
 import type { AnalyzerOptions } from "./shared";
 import type { UnnamedTraceForm } from "../types";
@@ -28,6 +31,8 @@ export interface WorkflowCallInfo {
   callExpression: Node;
   depsObject: Node | undefined;
   optionsObject: Node | undefined;
+  /** The options argument as written, inline or not, for reading `telemetry` the way the runtime does. */
+  optionsArgument: Node | undefined;
   callbackFunction: Node | undefined;
   variableDeclaration: Node | undefined;
   source: "createWorkflow" | "createSagaWorkflow" | "runSaga" | "run" | "withDurableExecution";
@@ -49,9 +54,11 @@ export interface WorkflowCallInfo {
 function getCalleeText(expression: Node): string {
   const { Node } = loadTsMorph();
   let current: Node = expression;
+
   while (Node.isParenthesizedExpression(current)) {
     current = current.getExpression();
   }
+
   return current.getText();
 }
 
@@ -62,9 +69,11 @@ function getCalleeText(expression: Node): string {
 function getCalleeExpression(expression: Node): Node {
   const { Node } = loadTsMorph();
   let current: Node = expression;
+
   while (Node.isParenthesizedExpression(current)) {
     current = current.getExpression();
   }
+
   return current;
 }
 
@@ -76,19 +85,22 @@ function getCalleeExpression(expression: Node): Node {
 function getCalleeIdentifier(expression: Node): Node | undefined {
   const { Node } = loadTsMorph();
   let current: Node = expression;
+
   while (true) {
     while (Node.isParenthesizedExpression(current)) {
       current = current.getExpression();
     }
+
     if (Node.isAwaitExpression(current)) {
       current = (current as { getExpression: () => Node }).getExpression();
       continue;
     }
+
     break;
   }
+
   return Node.isIdentifier(current) ? current : undefined;
 }
-
 
 /**
  * Resolve an argument to the object literal it denotes.
@@ -104,19 +116,40 @@ function getCalleeIdentifier(expression: Node): Node | undefined {
  */
 function resolveToObjectLiteral(arg: Node | undefined, sourceFile: SourceFile): Node | undefined {
   const { Node } = loadTsMorph();
-  if (!arg) return undefined;
-  if (Node.isObjectLiteralExpression(arg)) return arg;
-  if (!Node.isIdentifier(arg)) return undefined;
+
+  if (!arg) {
+    return undefined;
+  }
+
+  if (Node.isObjectLiteralExpression(arg)) {
+    return arg;
+  }
+
+  if (!Node.isIdentifier(arg)) {
+    return undefined;
+  }
 
   const name = arg.getText();
   let found: Node | undefined;
   sourceFile.forEachDescendant((node) => {
-    if (found) return;
-    if (!Node.isVariableDeclaration(node)) return;
-    if (node.getName() !== name) return;
+    if (found) {
+      return;
+    }
+
+    if (!Node.isVariableDeclaration(node)) {
+      return;
+    }
+
+    if (node.getName() !== name) {
+      return;
+    }
     const init = node.getInitializer();
-    if (init && Node.isObjectLiteralExpression(init)) found = init;
+
+    if (init && Node.isObjectLiteralExpression(init)) {
+      found = init;
+    }
   });
+
   return found;
 }
 
@@ -129,8 +162,15 @@ function resolveToObjectLiteral(arg: Node | undefined, sourceFile: SourceFile): 
  */
 function firstArgIsDeps(arg: Node | undefined, sourceFile: SourceFile): boolean {
   const { Node } = loadTsMorph();
-  if (!arg) return false;
-  if (Node.isStringLiteral(arg) || Node.isNoSubstitutionTemplateLiteral(arg)) return false;
+
+  if (!arg) {
+    return false;
+  }
+
+  if (Node.isStringLiteral(arg) || Node.isNoSubstitutionTemplateLiteral(arg)) {
+    return false;
+  }
+
   return resolveToObjectLiteral(arg, sourceFile) !== undefined;
 }
 
@@ -148,9 +188,17 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
   const durableImports = findDurableImports(sourceFile);
 
   function resolveWorkflowNameArg(arg: Node | undefined): string | undefined {
-    if (!arg) return undefined;
-    if (Node.isStringLiteral(arg)) return arg.getLiteralText();
-    if (Node.isNoSubstitutionTemplateLiteral(arg)) return arg.getLiteralText();
+    if (!arg) {
+      return undefined;
+    }
+
+    if (Node.isStringLiteral(arg)) {
+      return arg.getLiteralText();
+    }
+
+    if (Node.isNoSubstitutionTemplateLiteral(arg)) {
+      return arg.getLiteralText();
+    }
     // `createWorkflow(NAME, deps)` with a hoisted constant is ordinary usage;
     // follow it so the workflow is labelled with its value rather than the
     // variable's name.
@@ -158,38 +206,65 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
       const identifier = arg.getText();
       let resolved: string | undefined;
       sourceFile.forEachDescendant((node) => {
-        if (resolved !== undefined) return;
-        if (!Node.isVariableDeclaration(node)) return;
-        if (node.getName() !== identifier) return;
+        if (resolved !== undefined) {
+          return;
+        }
+
+        if (!Node.isVariableDeclaration(node)) {
+          return;
+        }
+
+        if (node.getName() !== identifier) {
+          return;
+        }
         const init = node.getInitializer();
-        if (!init) return;
+
+        if (!init) {
+          return;
+        }
+
         if (Node.isStringLiteral(init) || Node.isNoSubstitutionTemplateLiteral(init)) {
           resolved = init.getLiteralText();
         }
       });
-      if (resolved !== undefined) return resolved;
+
+      if (resolved !== undefined) {
+        return resolved;
+      }
     }
+
     // Best-effort: keep something stable for labels (may be dynamic).
     return arg.getText();
   }
 
   // Find all call expressions
   sourceFile.forEachDescendant((node) => {
-    if (!Node.isCallExpression(node)) return;
+    if (!Node.isCallExpression(node)) {
+      return;
+    }
 
     const expression = node.getExpression();
-    const callee = getCalleeExpression(expression);
-    const text = getCalleeText(expression);
+    const outer = getCalleeExpression(expression);
+    // run.strict(fn, options) is run(fn, options) with a closed error union: read it as its `run`.
+    const strictOf = strictReceiver(outer);
+    const isStrict = strictOf !== undefined && isAwaitlyRun(getCalleeExpression(strictOf), awaitlyImports);
+    const callee = isStrict ? getCalleeExpression(strictOf) : outer;
+    const text = isStrict ? getCalleeText(strictOf) : getCalleeText(expression);
+    // `ns.createWorkflow` and `ns["createWorkflow"]` are the same read.
+    const member = staticMember(callee);
+    const isMember = member !== undefined;
 
     // Check for createWorkflow calls (direct, aliased, or via namespace/default import)
-    const calleeExprText = Node.isPropertyAccessExpression(callee) ? callee.getExpression().getText() : "";
+    const calleeExprText = member ? member.object.getText() : "";
     const isNamespaceOrDefaultImport = awaitlyImports.namespaceImports.has(calleeExprText) || awaitlyImports.defaultImports.has(calleeExprText);
+
     const isCreateWorkflowCall =
       text === "createWorkflow" ||
       awaitlyImports.namedImportAliases.get(text) === "createWorkflow" ||
-      (Node.isPropertyAccessExpression(callee) &&
-        callee.getName() === "createWorkflow" &&
-        isNamespaceOrDefaultImport);
+      (member?.name === "createWorkflow" &&
+        isNamespaceOrDefaultImport &&
+        // A parameter named like the namespace (`(aw) => aw["createWorkflow"]()`) is not awaitly.
+        bindsImport(member.object, "*") !== false);
 
     if (isCreateWorkflowCall && (opts.detect === "all" || opts.detect === "createWorkflow")) {
       // Only count if imported from awaitly or assumeImported
@@ -231,9 +306,11 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
           // Options read through `as const` / `satisfies`, like the runtime sees them.
           const options = args[isDepsFirst ? 1 : 2];
           const optionsLiteral = options && unwrapExpression(options);
+
           if (optionsLiteral && Node.isObjectLiteralExpression(optionsLiteral)) {
             optionsObject = optionsLiteral;
           }
+
           if (isDepsFirst) {
             depsObject = resolveToObjectLiteral(args[0], sourceFile);
           } else {
@@ -246,6 +323,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
           callExpression: node,
           depsObject,
           optionsObject,
+          optionsArgument: options,
           callbackFunction: undefined,
           variableDeclaration,
           source: "createWorkflow",
@@ -260,8 +338,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
     const isCreateSagaWorkflowCall =
       text === "createSagaWorkflow" ||
       awaitlyImports.namedImportAliases.get(text) === "createSagaWorkflow" ||
-      (Node.isPropertyAccessExpression(callee) &&
-        callee.getName() === "createSagaWorkflow" &&
+      (member?.name === "createSagaWorkflow" &&
         isNamespaceOrDefaultImport);
 
     if (isCreateSagaWorkflowCall && (opts.detect === "all" || opts.detect === "createSagaWorkflow")) {
@@ -286,6 +363,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
         if (args.length >= 2 && args[0]) {
           const name = resolveWorkflowNameArg(args[0]) ?? bindingName ?? "anonymous";
           depsObject = args[1];
+
           if (args[2] && Node.isObjectLiteralExpression(args[2])) {
             optionsObject = args[2];
           }
@@ -296,6 +374,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
             bindingName,
             depsObject,
             optionsObject,
+            optionsArgument: args[2],
             callbackFunction: undefined,
             variableDeclaration,
             source: "createSagaWorkflow",
@@ -308,8 +387,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
     const isRunSagaCall =
       text === "runSaga" ||
       awaitlyImports.namedImportAliases.get(text) === "runSaga" ||
-      (Node.isPropertyAccessExpression(callee) &&
-        callee.getName() === "runSaga" &&
+      (member?.name === "runSaga" &&
         isNamespaceOrDefaultImport);
 
     if (isRunSagaCall && (opts.detect === "all" || opts.detect === "createSagaWorkflow")) {
@@ -317,6 +395,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
         const args = node.getArguments();
         const line = node.getStartLineNumber();
         const filePath = sourceFile.getFilePath();
+
         const fileName = filePath.includes("/")
           ? filePath.split("/").pop() || filePath
           : filePath;
@@ -326,6 +405,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
           callExpression: node,
           depsObject: undefined,
           optionsObject: undefined,
+          optionsArgument: undefined,
           callbackFunction: args[0], // First argument is the callback
           variableDeclaration: undefined,
           source: "runSaga",
@@ -338,16 +418,14 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
     // DurableContext parameter mapped to steps, waits, callbacks, and so on.
     const isWithDurableExecution =
       durableImports.named.has(text) ||
-      (Node.isPropertyAccessExpression(callee) &&
-        callee.getName() === "withDurableExecution" &&
+      (member?.name === "withDurableExecution" &&
         durableImports.namespaces.has(calleeExprText));
+
     if (isWithDurableExecution && (opts.detect === "all" || opts.detect === "withDurableExecution")) {
       const handler = unwrapDurableHandler(node.getArguments()[0], durableImports, localDeclarations);
-      const isShadowed = isIdentifierShadowed(
-        Node.isPropertyAccessExpression(callee) ? calleeExprText : text,
-        node,
-        localDeclarations
-      );
+
+      const isShadowed = isIdentifierShadowed(isMember ? calleeExprText : text, node, localDeclarations);
+
       if (handler && (Node.isArrowFunction(handler) || Node.isFunctionExpression(handler)) && !isShadowed) {
         const parent = node.getParent();
         const variableDeclaration = Node.isVariableDeclaration(parent) ? parent : undefined;
@@ -358,6 +436,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
           callExpression: node,
           depsObject: undefined,
           optionsObject: undefined,
+          optionsArgument: undefined,
           callbackFunction: handler,
           variableDeclaration,
           source: "withDurableExecution",
@@ -371,42 +450,44 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
     // no diagram at all. It takes the same deps-first shape as run(), and it
     // is the form production code uses, so it is discovered the same way.
     const isDurableRunCall =
-      Node.isPropertyAccessExpression(callee) &&
-      callee.getName() === "run" &&
-      (calleeExprText === "durable" ||
-        awaitlyImports.namedImportAliases.get(calleeExprText) === "durable");
+      !isStrict &&
+      member?.name === "run" &&
+      (awaitlyImports.namedImportAliases.get(calleeExprText) === "durable" ||
+        // Spelled `durable` with no import (assumeImported), but not `import * as durable from 'awaitly'`.
+        (calleeExprText === "durable" && !isNamespaceOrDefaultImport));
 
     // Check for run() calls (direct, aliased, durable.run, or via namespace/default import)
-    const isRunCall =
-      text === "run" ||
-      awaitlyImports.namedImportAliases.get(text) === "run" ||
-      isDurableRunCall ||
-      (Node.isPropertyAccessExpression(callee) &&
-        callee.getName() === "run" &&
-        isNamespaceOrDefaultImport);
+    const isRunCall = isDurableRunCall || isAwaitlyRun(callee, awaitlyImports);
 
     if (isRunCall && (opts.detect === "all" || opts.detect === "run")) {
-      // Check if run is imported from awaitly (or assumeImported) and not shadowed
-      const isImported = awaitlyImports.namedImports.has("run") || awaitlyImports.namedImportAliases.get(text) === "run" || (isDurableRunCall && awaitlyImports.namedImports.has("durable")) || awaitlyImports.namespaceImports.size > 0 || awaitlyImports.defaultImports.size > 0 || opts.assumeImported;
-      // Shadowing is checked on the identifier that actually resolves the call:
-      // `durable` for durable.run, `run` for a bare call.
-      const isShadowed = isIdentifierShadowed(
-        isDurableRunCall ? calleeExprText : "run",
-        node,
-        localDeclarations
-      );
-
       // For namespace/default calls (Awaitly.run()) and durable.run we allow
       // PropertyAccessExpression. For direct calls, we don't match obj.run() -
       // only bare run() calls
-      const isNamespaceCall = Node.isPropertyAccessExpression(callee) && isNamespaceOrDefaultImport;
-      if (isImported && !isShadowed && (isNamespaceCall || isDurableRunCall || !Node.isPropertyAccessExpression(callee))) {
+      const isNamespaceCall = isMember && isNamespaceOrDefaultImport;
+      // Shadowing is checked on the binding the call resolves through: `aw` for aw.run and durable.run,
+      // else the name as called (`execute` for `import { run as execute }`).
+      const binding = isMember ? member.object : callee;
+      const bound = bindsImport(binding, isDurableRunCall ? "durable" : isMember ? "*" : "run");
+      // The call resolves to awaitly's run: a bare name bound to it, a namespace's
+      // run, or durable.run. Another package's `run` beside an awaitly namespace is not.
+      const isImported =
+        opts.assumeImported ||
+        // Resolved to awaitly's run, as through a local barrel's `export { run } from "awaitly"`.
+        bound === true ||
+        isNamespaceCall ||
+        (isDurableRunCall && awaitlyImports.namedImportAliases.get(calleeExprText) === "durable") ||
+        (!isMember && awaitlyImports.namedImportAliases.get(text) === "run");
+      // A known binding settles it; with none (assumeImported), fall back to the scope walk.
+      const isShadowed = bound === undefined ? isIdentifierShadowed(isMember ? calleeExprText : text, node, localDeclarations) : !bound;
+
+      if (isImported && !isShadowed && (isNamespaceCall || isDurableRunCall || !isMember)) {
         // `run(deps, (async (s) => ...))` is the same call: read syntax through
         // parentheses and assertions, but types from the argument as written.
         const rawArgs = node.getArguments();
         const args = rawArgs.map(unwrapExpression);
         const line = node.getStartLineNumber();
         const filePath = sourceFile.getFilePath();
+
         const fileName = filePath.includes("/")
           ? filePath.split("/").pop() || filePath
           : filePath;
@@ -425,13 +506,14 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
         // run(fn, options) puts options second; durable.run always has an id.
         const traceOptions = isDepsFirstForm ? args[2] : args[1];
 
-        const workflowNameOption = readWorkflowName(traceOptions);
+        const workflowNameOption = readWorkflowName(traceOptions, isDurableRunCall);
+
         const unnamedForm: UnnamedTraceForm | undefined = isDurableRunCall || telemetryOff(traceOptions)
           ? undefined
           : workflowNameOption === ""
             ? "workflowName: ''"
             : workflowNameOption === undefined && isAnonymousFunction(callbackFunction)
-              ? isDepsFirstForm ? "run(deps, fn)" : "run(fn)"
+              ? runForm(isStrict, isDepsFirstForm)
               : undefined;
 
         workflows.push({
@@ -441,6 +523,7 @@ export function findWorkflowCalls(sourceFile: SourceFile, opts: Required<Analyze
           callExpression: node,
           depsObject: isDepsFirstForm ? args[0] : undefined,
           optionsObject: runOptionsObject,
+          optionsArgument: traceOptions,
           callbackFunction,
           variableDeclaration: undefined,
           source: "run",
@@ -478,38 +561,101 @@ function unwrapDurableHandler(
   localDeclarations: Map<string, Node[]>
 ): Node | undefined {
   const { Node } = loadTsMorph();
-  if (!arg || !Node.isCallExpression(arg)) return arg;
+
+  if (!arg || !Node.isCallExpression(arg)) {
+    return arg;
+  }
   const callee = arg.getExpression();
   // The identifier that resolves the wrapper: the name, or the namespace.
-  const binding = Node.isPropertyAccessExpression(callee) ? callee.getExpression().getText() : callee.getText();
-  const isImported = Node.isPropertyAccessExpression(callee)
-    ? callee.getName() === "validateEvent" && imports.wrapperNamespaces.has(binding)
+  const member = staticMember(callee);
+  const binding = member ? member.object.getText() : callee.getText();
+
+  const isImported = member
+    ? member.name === "validateEvent" && imports.wrapperNamespaces.has(binding)
     : imports.wrappers.has(binding);
   // A local binding with the wrapper's name is a different function, so its
   // callback stays unanalysed.
   const isWrapper = isImported && !isIdentifierShadowed(binding, arg, localDeclarations);
+
   return isWrapper ? arg.getArguments().at(-1) : arg;
+}
+
+/** What `.strict` or `['strict']` is read on, for a callee that reads it. */
+function strictReceiver(callee: Node): Node | undefined {
+  const member = staticMember(callee);
+
+  return member?.name === "strict" ? member.object : undefined;
+}
+
+/** The call form a fix should name, keeping `.strict` and its `catchUnexpected`. */
+function runForm(isStrict: boolean, isDepsFirst: boolean): UnnamedTraceForm {
+  if (isStrict) {
+    return "run.strict(fn)";
+  }
+
+  return isDepsFirst ? "run(deps, fn)" : "run(fn)";
+}
+
+/** `run`, an alias of it, or `ns.run` on an awaitly namespace or default import. */
+function isAwaitlyRun(callee: Node, imports: AwaitlyImports): boolean {
+  const { Node: N } = loadTsMorph();
+
+  if (N.isIdentifier(callee)) {
+    const name = callee.getText();
+
+    // `import { run as execute } from "./barrel"` resolves to awaitly's run too.
+    return name === "run" || imports.namedImportAliases.get(name) === "run" || bindsImport(callee, "run") === true;
+  }
+
+  const member = staticMember(callee);
+
+  if (member?.name !== "run") {
+    return false;
+  }
+
+  const receiver = member.object.getText();
+
+  return imports.namespaceImports.has(receiver) || imports.defaultImports.has(receiver);
 }
 
 /** Imports of `withDurableExecution` from a durable SDK module. */
 function findDurableImports(sourceFile: SourceFile): DurableImports {
   const result: DurableImports = { named: new Set(), namespaces: new Set(), wrappers: new Set(), wrapperNamespaces: new Set() };
+
   for (const importDecl of sourceFile.getImportDeclarations()) {
     const moduleName = importDecl.getModuleSpecifierValue();
-    if (!DURABLE_MODULES.has(moduleName) || importDecl.isTypeOnly()) continue;
-    const isWrapperModule = moduleName === HANDLER_WRAPPER_MODULE;
-    for (const namedImport of importDecl.getNamedImports()) {
-      if (namedImport.isTypeOnly()) continue;
-      const local = namedImport.getAliasNode()?.getText() ?? namedImport.getName();
-      if (namedImport.getName() === "withDurableExecution") result.named.add(local);
-      if (isWrapperModule && namedImport.getName() === "validateEvent") result.wrappers.add(local);
+
+    if (!DURABLE_MODULES.has(moduleName) || importDecl.isTypeOnly()) {
+      continue;
     }
+    const isWrapperModule = moduleName === HANDLER_WRAPPER_MODULE;
+
+    for (const namedImport of importDecl.getNamedImports()) {
+      if (namedImport.isTypeOnly()) {
+        continue;
+      }
+      const local = namedImport.getAliasNode()?.getText() ?? namedImport.getName();
+
+      if (namedImport.getName() === "withDurableExecution") {
+        result.named.add(local);
+      }
+
+      if (isWrapperModule && namedImport.getName() === "validateEvent") {
+        result.wrappers.add(local);
+      }
+    }
+
     const namespaceImport = importDecl.getNamespaceImport();
+
     if (namespaceImport) {
       result.namespaces.add(namespaceImport.getText());
-      if (isWrapperModule) result.wrapperNamespaces.add(namespaceImport.getText());
+
+      if (isWrapperModule) {
+        result.wrapperNamespaces.add(namespaceImport.getText());
+      }
     }
   }
+
   return result;
 }
 
@@ -546,11 +692,13 @@ function findAwaitlyImports(sourceFile: SourceFile, _opts: Required<AnalyzerOpti
       }
 
       const namedImports = importDecl.getNamedImports();
+
       for (const namedImport of namedImports) {
         // Skip type-only import specifiers
         if (namedImport.isTypeOnly()) {
           continue;
         }
+
         const originalName = namedImport.getName();
         const aliasNode = namedImport.getAliasNode();
         const localName = aliasNode ? aliasNode.getText() : originalName;
@@ -560,12 +708,14 @@ function findAwaitlyImports(sourceFile: SourceFile, _opts: Required<AnalyzerOpti
 
       // Check default import
       const defaultImport = importDecl.getDefaultImport();
+
       if (defaultImport) {
         result.defaultImports.add(defaultImport.getText());
       }
 
       // Check namespace import (import * as X from 'awaitly')
       const namespaceImport = importDecl.getNamespaceImport();
+
       if (namespaceImport) {
         result.namespaceImports.add(namespaceImport.getText());
       }
@@ -613,6 +763,7 @@ function findLocalDeclarations(sourceFile: SourceFile): Map<string, Node[]> {
       extractBindingNames(nameNode, node);
     } else if (Node.isFunctionDeclaration(node)) {
       const name = node.getName();
+
       if (name) {
         addDeclaration(name, node);
       }
@@ -635,14 +786,20 @@ function isIdentifierShadowed(
 ): boolean {
   const { Node } = loadTsMorph();
   const decls = localDeclarations.get(name);
-  if (!decls || decls.length === 0) return false;
+
+  if (!decls || decls.length === 0) {
+    return false;
+  }
 
   const callStart = callSite.getStart();
 
   for (const decl of decls) {
     // Get the scope of the declaration
     const declParent = decl.getParent();
-    if (!declParent) continue;
+
+    if (!declParent) {
+      continue;
+    }
 
     // Check if the call site is within the scope of this declaration
     const scopeParent = findContainingScope(decl);
@@ -652,12 +809,14 @@ function isIdentifierShadowed(
     const declKind = Node.isVariableDeclaration(decl)
       ? decl.getVariableStatement()?.getDeclarationKind()
       : undefined;
+
     const isVar = declKind === "var";
 
     if (isVar) {
       // var declarations are hoisted to function scope
       const declFunctionScope = findFunctionScope(decl);
       const callFunctionScope = findFunctionScope(callSite);
+
       if (declFunctionScope === callFunctionScope) {
         return true; // Shadowed by hoisted var
       }
@@ -666,6 +825,7 @@ function isIdentifierShadowed(
       if (scopeParent && isAncestorOf(scopeParent, callSite)) {
         // Check if the declaration comes before the call (for let/const)
         const declEnd = decl.getEnd();
+
         if (declEnd <= callStart) {
           return true;
         }
@@ -691,6 +851,7 @@ function findContainingScope(node: Node): Node | undefined {
         Node.isSourceFile(current)) {
       return current;
     }
+
     current = current.getParent();
   }
 
@@ -711,6 +872,7 @@ function findFunctionScope(node: Node): Node | undefined {
         Node.isSourceFile(current)) {
       return current;
     }
+
     current = current.getParent();
   }
 
@@ -724,7 +886,9 @@ function isAncestorOf(ancestor: Node, descendant: Node): boolean {
   let current = descendant.getParent();
 
   while (current) {
-    if (current === ancestor) return true;
+    if (current === ancestor) {
+      return true;
+    }
     current = current.getParent();
   }
 
@@ -750,10 +914,14 @@ export interface WorkflowInvocation {
  */
 function findCallbackArgument(args: Node[]): Node | undefined {
   const { Node: TsNode } = loadTsMorph();
+
   const inlineFunction = args.find(
     (arg) => TsNode.isArrowFunction(arg) || TsNode.isFunctionExpression(arg)
   );
-  if (inlineFunction) return inlineFunction;
+
+  if (inlineFunction) {
+    return inlineFunction;
+  }
 
   return args.find(
     (arg) =>
@@ -766,54 +934,32 @@ function findCallbackArgument(args: Node[]): Node | undefined {
  */
 function isDescendantOf(node: Node, potentialAncestor: Node): boolean {
   let current = node.getParent();
+
   while (current) {
-    if (current === potentialAncestor) return true;
+    if (current === potentialAncestor) {
+      return true;
+    }
     current = current.getParent();
   }
+
   return false;
 }
 
-/**
- * What an options object sets `key` to, read the way the runtime reads it: the
- * value's expression, `undefined` when unset (or set to `undefined`), or `null`
- * when it can't be known statically (a variable options object, a spread that
- * may override it, an unresolved computed key).
- */
-function readOption(options: Node | undefined, key: string): Node | undefined | null {
+/** The identifier a workflow entry method is called on: `workflow` in `workflow.run(...)` or `workflow["runWithState"](...)`. */
+function methodReceiver(expression: Node): Identifier | undefined {
   const { Node: N } = loadTsMorph();
-  if (options === undefined) return undefined;
-  options = unwrapExpression(options);
-  if (isUndefined(options)) return undefined;
-  if (!N.isObjectLiteralExpression(options)) return null;
-  let value: Node | undefined | null = undefined;
-  for (const prop of options.getProperties()) {
-    const name = N.isSpreadAssignment(prop) ? null : propertyKey(prop.getNameNode());
-    if (name === null) {
-      value = null;
-    } else if (name === key) {
-      const raw = N.isPropertyAssignment(prop) ? prop.getInitializer() : undefined;
-      const init = raw && unwrapExpression(raw);
-      value = init === undefined ? null : isUndefined(init) ? undefined : init;
-    }
-  }
-  return value;
+  const member = staticMember(getCalleeExpression(expression));
+  const isEntry = member?.name === "run" || member?.name === "runWithState";
+
+  return isEntry && N.isIdentifier(member.object) ? member.object : undefined;
 }
 
-/** The `workflowName` a run passes: the literal (spaces kept, `''` included), unset, or `null` for unknown. */
-function readWorkflowName(options: Node | undefined): string | undefined | null {
+/** runWithState copies its config (`{ ...config }`), which keeps own keys only. */
+function copiesConfig(call: Node): boolean {
   const { Node: N } = loadTsMorph();
-  const value = readOption(options, "workflowName");
-  if (!value) return value;
-  return N.isStringLiteral(value) || N.isNoSubstitutionTemplateLiteral(value)
-    ? value.getLiteralValue()
-    : null;
-}
+  const callee = N.isCallExpression(call) ? getCalleeExpression(call.getExpression()) : undefined;
 
-/** `telemetry: false`: the run emits no span, so its name doesn't matter. */
-function telemetryOff(options: Node | undefined): boolean {
-  const { Node: N } = loadTsMorph();
-  const value = readOption(options, "telemetry");
-  return !!value && N.isFalseLiteral(value);
+  return staticMember(callee)?.name === "runWithState";
 }
 
 /**
@@ -829,40 +975,14 @@ export function invocationTraced(
   const call = invocation.callExpression;
   const args = N.isCallExpression(call) ? call.getArguments() : [];
   const at = invocation.callbackArg ? args.indexOf(invocation.callbackArg) : -1;
-  const own = at === -1 ? undefined : readOption(args[at + 1], "telemetry");
-  const value = own === undefined ? readOption(workflowOptions, "telemetry") : own;
-  return !(value && N.isFalseLiteral(value));
+  const own = at === -1 ? undefined : readOption(args[at + 1], "telemetry", !copiesConfig(call));
+  // `??` at runtime: a `null` call setting falls back to the workflow's too.
+  const unset = own === undefined || (own !== null && N.isNullLiteral(own));
+  const value = unset ? readOption(workflowOptions, "telemetry") : own;
+
+  return !knownOff(value);
 }
 
-/** An argument as the runtime sees it: without parentheses, `as`, `satisfies`, `<T>` or `!`. */
-function unwrapExpression(node: Node): Node {
-  const { Node: N } = loadTsMorph();
-  let current = node;
-  while (
-    N.isParenthesizedExpression(current) ||
-    N.isAsExpression(current) ||
-    N.isSatisfiesExpression(current) ||
-    N.isTypeAssertion(current) ||
-    N.isNonNullExpression(current)
-  ) {
-    current = current.getExpression();
-  }
-  return current;
-}
-
-/** The `undefined` identifier: an option set to it, or left out, is the same to the runtime. */
-function isUndefined(node: Node): boolean {
-  const { Node: N } = loadTsMorph();
-  return N.isIdentifier(node) && node.getText() === "undefined";
-}
-
-/** A property's key as the runtime sees it, or `null` when it is computed from something not literal. */
-function propertyKey(nameNode: Node): string | null {
-  const { Node: N } = loadTsMorph();
-  const key = N.isComputedPropertyName(nameNode) ? nameNode.getExpression() : nameNode;
-  if (N.isStringLiteral(key) || N.isNoSubstitutionTemplateLiteral(key)) return key.getLiteralValue();
-  return N.isComputedPropertyName(nameNode) ? null : key.getText();
-}
 
 /**
  * Whether a `run()` argument is a function: written inline, or typed as one.
@@ -870,9 +990,16 @@ function propertyKey(nameNode: Node): string | null {
  */
 function isFunctionArg(arg: Node | undefined): boolean {
   const { Node: N } = loadTsMorph();
-  if (arg === undefined) return false;
+
+  if (arg === undefined) {
+    return false;
+  }
   const inner = unwrapExpression(arg);
-  if (N.isArrowFunction(inner) || N.isFunctionExpression(inner)) return true;
+
+  if (N.isArrowFunction(inner) || N.isFunctionExpression(inner)) {
+    return true;
+  }
+
   try {
     return arg.getType().getCallSignatures().length > 0;
   } catch {
@@ -888,6 +1015,7 @@ function isFunctionArg(arg: Node | undefined): boolean {
 export function isAnonymousFunction(node: Node | undefined): boolean {
   const { Node: N } = loadTsMorph();
   const callback = node && unwrapExpression(node);
+
   return (
     callback !== undefined &&
     (N.isArrowFunction(callback) || (N.isFunctionExpression(callback) && !callback.getName()))
@@ -920,30 +1048,47 @@ function deriveRunWorkflowName(
     // function runBatch() { ... } / class method
     if (N.isFunctionDeclaration(current)) {
       const name = current.getName();
-      if (name) return name;
+
+      if (name) {
+        return name;
+      }
     }
+
     // A method's key without its quotes: `"customer's checkout"() {}` is customer's checkout.
     if (N.isMethodDeclaration(current)) {
       const name = propertyKey(current.getNameNode());
-      if (name) return name;
+
+      if (name) {
+        return name;
+      }
     }
+
     // const settleInvoices = async () => { ... }
     if (N.isArrowFunction(current) || N.isFunctionExpression(current)) {
       const parent = current.getParent();
+
       if (parent && N.isVariableDeclaration(parent)) {
         const name = parent.getName();
-        if (name) return name;
+
+        if (name) {
+          return name;
+        }
       }
     }
   }
 
   if (optionsObject && N.isObjectLiteralExpression(optionsObject)) {
     const idProp = optionsObject.getProperty("id");
+
     if (idProp && N.isPropertyAssignment(idProp)) {
       const initializer = idProp.getInitializer();
+
       if (initializer && N.isStringLiteral(initializer)) {
         const literal = initializer.getLiteralValue().trim();
-        if (literal.length > 0) return literal;
+
+        if (literal.length > 0) {
+          return literal;
+        }
       }
     }
   }
@@ -962,17 +1107,21 @@ export function findWorkflowInvocations(
   // Get the position of the workflow definition to limit search
   const workflowDefinitionNode =
     workflowInfo.variableDeclaration || workflowInfo.callExpression;
+
   const workflowDefinitionPos = workflowDefinitionNode.getStart();
 
   // Scope in which this workflow's binding is visible. We only count invocations inside this scope.
   // For var declarations use function scope (var hoists); for const/let use containing block/function.
   let workflowContainingScope: Node | undefined;
+
   if (workflowInfo.variableDeclaration && Node.isVariableDeclaration(workflowInfo.variableDeclaration)) {
     const list = workflowInfo.variableDeclaration.getVariableStatement()?.getDeclarationKind();
+
     if (list === "var") {
       workflowContainingScope = findFunctionScope(workflowDefinitionNode);
     }
   }
+
   workflowContainingScope ??= findContainingScope(workflowDefinitionNode);
 
   // First pass: find all scopes where the workflow name is shadowed
@@ -1009,7 +1158,9 @@ export function findWorkflowInvocations(
     // Check for variable declarations that shadow the workflow name
     // Handles both simple identifiers and destructuring patterns
     if (Node.isVariableDeclaration(node)) {
-      if (node.getStart() <= workflowDefinitionPos) return;
+      if (node.getStart() <= workflowDefinitionPos) {
+        return;
+      }
 
       const nameNode = node.getNameNode();
       const boundNames = extractBoundNames(nameNode);
@@ -1017,6 +1168,7 @@ export function findWorkflowInvocations(
       if (boundNames.includes(workflowName)) {
         // Check if this is a var declaration (function-scoped) vs const/let (block-scoped)
         const declarationList = node.getParent();
+
         const isVar =
           declarationList &&
           Node.isVariableDeclarationList(declarationList) &&
@@ -1054,18 +1206,23 @@ export function findWorkflowInvocations(
           shadowingScopes.push(scope);
         }
       }
+
       return;
     }
 
     // Check for function declarations that shadow the workflow name
     // Function declarations hoist to their containing block/function scope
     if (Node.isFunctionDeclaration(node)) {
-      if (node.getStart() <= workflowDefinitionPos) return;
+      if (node.getStart() <= workflowDefinitionPos) {
+        return;
+      }
 
       const fnName = node.getName();
+
       if (fnName === workflowName) {
         // Find the containing scope (block or function)
         let scope: Node | undefined = node.getParent();
+
         while (
           scope &&
           !Node.isFunctionDeclaration(scope) &&
@@ -1076,6 +1233,7 @@ export function findWorkflowInvocations(
         ) {
           scope = scope.getParent();
         }
+
         if (scope && !Node.isSourceFile(scope)) {
           shadowingScopes.push(scope);
         }
@@ -1090,14 +1248,18 @@ export function findWorkflowInvocations(
       Node.isArrowFunction(node) ||
       Node.isMethodDeclaration(node)
     ) {
-      if (node.getStart() <= workflowDefinitionPos) return;
+      if (node.getStart() <= workflowDefinitionPos) {
+        return;
+      }
 
       const parameters = node.getParameters();
+
       for (const param of parameters) {
         const paramNameNode = param.getNameNode();
 
         // Check if any bound name in the parameter matches the workflow name
         const boundNames = extractBoundNames(paramNameNode);
+
         if (boundNames.includes(workflowName)) {
           // The function itself is the shadowing scope
           shadowingScopes.push(node);
@@ -1109,13 +1271,18 @@ export function findWorkflowInvocations(
 
   // Second pass: find invocations, excluding those in shadowed scopes
   sourceFile.forEachDescendant((node) => {
-    if (!Node.isCallExpression(node)) return;
+    if (!Node.isCallExpression(node)) {
+      return;
+    }
 
     const expression = node.getExpression();
     const text = getCalleeText(expression);
 
     // Check if this is an invocation of our workflow
     // Handle: workflow(...), await workflow(...), (await workflow)(...)
+    const method = staticMember(getCalleeExpression(expression));
+    const methodOn = method ? getCalleeText(method.object) : undefined;
+    const isEntryMethod = method?.name === "run" || method?.name === "runWithState";
     // `.run` and `.runWithState` are both entry points — runWithState returns
     // the resume state alongside the result and runs the same steps, so it
     // diagrams the same. Matching only `.run` left it discovered but empty.
@@ -1123,9 +1290,8 @@ export function findWorkflowInvocations(
       text === workflowName ||
       text === `await ${workflowName}` ||
       text === `(await ${workflowName})` ||
-      text === `${workflowName}.run` ||
+      (isEntryMethod && (methodOn === workflowName || methodOn === `await ${workflowName}`)) ||
       text === `await ${workflowName}.run` ||
-      text === `${workflowName}.runWithState` ||
       text === `await ${workflowName}.runWithState`
     ) {
       // When we have the actual workflow variable declaration, require the call's
@@ -1133,25 +1299,21 @@ export function findWorkflowInvocations(
       if (workflowInfo.variableDeclaration) {
         // For direct calls: getCalleeIdentifier extracts workflow from `workflow(...)` or `await workflow(...)`
         // For .run() calls: need to extract workflow from `workflow.run(...)` or `await workflow.run(...)`
-        let calleeId = getCalleeIdentifier(expression);
-        if (!calleeId) {
-          // Try extracting from PropertyAccessExpression (workflow.run case)
-          const callee = getCalleeExpression(expression);
-          if (Node.isPropertyAccessExpression(callee)) {
-            const obj = callee.getExpression();
-            if (Node.isIdentifier(obj)) {
-              calleeId = obj;
-            }
-          }
-        }
+        const calleeId = getCalleeIdentifier(expression) ?? methodReceiver(expression);
+
         if (calleeId) {
           const symbol = calleeId.getSymbol();
+
           if (symbol) {
             const decls = symbol.getDeclarations();
+
             const isSameBinding = decls.some(
               (d) => d === workflowInfo.variableDeclaration
             );
-            if (!isSameBinding) return;
+
+            if (!isSameBinding) {
+              return;
+            }
           }
         }
       }
@@ -1160,6 +1322,7 @@ export function findWorkflowInvocations(
       // (so inner workflow doesn't pick up outer invocations with the same name).
       const isInWorkflowScope =
         !workflowContainingScope || isDescendantOf(node, workflowContainingScope);
+
       // Check if this invocation is inside a scope that shadows the workflow name
       const isInShadowedScope = shadowingScopes.some((scope) =>
         isDescendantOf(node, scope)
@@ -1189,28 +1352,35 @@ export function findWorkflowInvocations(
     let factoryName: string | undefined;
     let factoryDecl: Node | undefined;
     let current: Node | undefined = workflowInfo.callExpression.getParent();
+
     while (current) {
       if (Node.isReturnStatement(current) || Node.isArrowFunction(current)) {
         // Walk up to find enclosing named function
         let scope: Node | undefined = current.getParent();
+
         while (scope) {
           if (Node.isFunctionDeclaration(scope)) {
             factoryName = (scope as { getName?: () => string | undefined }).getName?.();
             factoryDecl = scope;
             break;
           }
+
           if (Node.isVariableDeclaration(scope)) {
             const init = scope.getInitializer();
+
             if (init && (Node.isArrowFunction(init) || Node.isFunctionExpression(init))) {
               factoryName = scope.getName();
               factoryDecl = scope;
               break;
             }
           }
+
           scope = scope.getParent();
         }
+
         break;
       }
+
       current = current.getParent();
     }
 
@@ -1219,16 +1389,28 @@ export function findWorkflowInvocations(
       // (not a shadowed same-named function), then trace result variable declarations.
       const factoryResultDecls: Node[] = [];
       sourceFile.forEachDescendant((node) => {
-        if (!Node.isCallExpression(node)) return;
+        if (!Node.isCallExpression(node)) {
+          return;
+        }
         const expression = node.getExpression();
         const calleeId = getCalleeIdentifier(expression);
-        if (!calleeId || calleeId.getText() !== factoryName) return;
+
+        if (!calleeId || calleeId.getText() !== factoryName) {
+          return;
+        }
         const symbol = calleeId.getSymbol();
-        if (!symbol) return;
+
+        if (!symbol) {
+          return;
+        }
         const decls = symbol.getDeclarations();
         const isOurFactory = decls.some((d) => d === factoryDecl);
-        if (!isOurFactory) return;
+
+        if (!isOurFactory) {
+          return;
+        }
         const parent = node.getParent();
+
         if (parent && Node.isVariableDeclaration(parent)) {
           factoryResultDecls.push(parent);
         }
@@ -1237,31 +1419,36 @@ export function findWorkflowInvocations(
       // Find invocations only when the callee resolves to a factory result variable
       // (avoids same-name different variable and method calls like obj.run(cb)).
       sourceFile.forEachDescendant((node) => {
-        if (!Node.isCallExpression(node)) return;
+        if (!Node.isCallExpression(node)) {
+          return;
+        }
         const expression = node.getExpression();
         // For direct calls: getCalleeIdentifier extracts the identifier
         // For .run() calls: extract the object part of the PropertyAccessExpression
-        let calleeId = getCalleeIdentifier(expression);
+        const calleeId = getCalleeIdentifier(expression) ?? methodReceiver(expression);
+
         if (!calleeId) {
-          const callee = getCalleeExpression(expression);
-          if (Node.isPropertyAccessExpression(callee)) {
-            const obj = callee.getExpression();
-            if (Node.isIdentifier(obj)) {
-              calleeId = obj;
-            }
-          }
+          return;
         }
-        if (!calleeId) return;
         const symbol = calleeId.getSymbol();
-        if (!symbol) return;
+
+        if (!symbol) {
+          return;
+        }
         const decls = symbol.getDeclarations();
+
         const isFactoryResultVar = decls.some((d) =>
           factoryResultDecls.includes(d)
         );
-        if (!isFactoryResultVar) return;
+
+        if (!isFactoryResultVar) {
+          return;
+        }
         const args = node.getArguments();
+
         if (args.length > 0) {
           const firstArg = args[0];
+
           if (Node.isArrowFunction(firstArg) || Node.isFunctionExpression(firstArg)) {
             invocations.push({
               callExpression: node,
@@ -1280,60 +1467,88 @@ export function findWorkflowInvocations(
 
       if (depNames.length > 0) {
         sourceFile.forEachDescendant((node) => {
-          if (!Node.isCallExpression(node)) return;
+          if (!Node.isCallExpression(node)) {
+            return;
+          }
           const expression = node.getExpression();
           // Only consider `workflow(cb)` or `workflow.run(cb)` where `workflow` is a function parameter.
           // Unwrap parentheses and await so (workflow)(cb) and (await workflow)(cb) are recognized.
-          let calleeId = getCalleeIdentifier(expression);
+          const calleeId = getCalleeIdentifier(expression) ?? methodReceiver(expression);
+
           if (!calleeId) {
-            const callee = getCalleeExpression(expression);
-            if (Node.isPropertyAccessExpression(callee)) {
-              const obj = callee.getExpression();
-              if (Node.isIdentifier(obj)) {
-                calleeId = obj;
-              }
-            }
+            return;
           }
-          if (!calleeId) return;
           const symbol = calleeId.getSymbol();
-          if (!symbol) return;
+
+          if (!symbol) {
+            return;
+          }
+
           const isParameterCallee = symbol
             .getDeclarations()
             .some((decl) => Node.isParameterDeclaration(decl));
-          if (!isParameterCallee) return;
+
+          if (!isParameterCallee) {
+            return;
+          }
 
           const args = node.getArguments();
-          if (args.length === 0) return;
+
+          if (args.length === 0) {
+            return;
+          }
 
           const firstArg = args[0];
-          if (!Node.isArrowFunction(firstArg) && !Node.isFunctionExpression(firstArg)) return;
+
+          if (!Node.isArrowFunction(firstArg) && !Node.isFunctionExpression(firstArg)) {
+            return;
+          }
 
           const params = (firstArg as { getParameters: () => Node[] }).getParameters();
-          if (params.length !== 1) return;
+
+          if (params.length !== 1) {
+            return;
+          }
 
           const firstParam = params[0];
-          if (!Node.isParameterDeclaration(firstParam)) return;
+
+          if (!Node.isParameterDeclaration(firstParam)) {
+            return;
+          }
           const paramNameNode = firstParam.getNameNode();
-          if (!Node.isObjectBindingPattern(paramNameNode)) return;
+
+          if (!Node.isObjectBindingPattern(paramNameNode)) {
+            return;
+          }
 
           const elements = paramNameNode.getElements();
+
           const hasStep = elements.some((e: { getName: () => string; getPropertyNameNode?: () => { getText: () => string } | undefined }) => {
             const propName = e.getPropertyNameNode?.()?.getText() || e.getName();
+
             return propName === "step";
           });
-          if (!hasStep) return;
+
+          if (!hasStep) {
+            return;
+          }
 
           // `deps` is the callback's unmanaged view of the dependencies — the same
           // object the caller passed to createWorkflow. `steps` sits next to it and
           // exposes the same keys, auto-stepped.
           const depsElement = elements.find((e: { getName: () => string; getPropertyNameNode?: () => { getText: () => string } | undefined }) => {
             const propName = e.getPropertyNameNode?.()?.getText() || e.getName();
+
             return propName === "deps";
           });
-          if (!depsElement) return;
+
+          if (!depsElement) {
+            return;
+          }
 
           const depsNameNode = (depsElement as { getNameNode?: () => Node }).getNameNode?.();
           let boundNames: string[];
+
           if (depsNameNode && Node.isObjectBindingPattern(depsNameNode)) {
             boundNames = depsNameNode.getElements().map((e: { getName: () => string }) => e.getName());
           } else {
@@ -1351,13 +1566,18 @@ export function findWorkflowInvocations(
             if (calleeId) {
               const ident = calleeId as { getDefinitionNodes?: () => Node[] };
               const defs = ident.getDefinitionNodes?.() ?? [];
+
               const isLocalNonParam = defs.some(
                 (d: Node) =>
                   Node.isFunctionDeclaration(d) ||
                   Node.isVariableDeclaration(d)
               );
-              if (isLocalNonParam) return;
+
+              if (isLocalNonParam) {
+                return;
+              }
             }
+
             invocations.push({
               callExpression: node,
               callbackArg: firstArg,

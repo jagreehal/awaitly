@@ -33,7 +33,7 @@ const result = await run(
     });
     return { user, orders };
   },
-  { workflowName: 'loadOrders' }
+  { name: 'loadOrders' }
 );
 
 match(result, {
@@ -75,7 +75,7 @@ const result = await run({ fetchUser, chargeCard }, async (s) => {
   const user = await s.fetchUser('1');
   const charge = await s.chargeCard(user.id, 100);
   return { user, charge };
-}, { workflowName: 'checkout' });
+}, { name: 'checkout' });
 // result.error is: { type: 'NOT_FOUND' } | { type: 'CARD_DECLINED' } | UnexpectedError
 ```
 
@@ -101,7 +101,7 @@ arrive as `UnexpectedError`. Convert functions to `Result` one at a time.
 ```typescript
 const parseConfig = async (raw: string) => JSON.parse(raw) as { port: number };
 
-const result = await run({ parseConfig }, async (s) => s.parseConfig(raw), { workflowName: 'parseConfig' });
+const result = await run({ parseConfig }, async (s) => s.parseConfig(raw), { name: 'parseConfig' });
 // result.error is UnexpectedError, with the SyntaxError on .cause
 ```
 
@@ -185,7 +185,7 @@ import { run, retry } from 'awaitly';
 const result = await run(
   { fetchApi: retry(fetchUnreliableAPI, { attempts: 3, backoff: 'exponential', delay: 100 }) },
   async (s) => s.fetchApi(),
-  { workflowName: 'fetchApi' }
+  { name: 'fetchApi' }
 );
 ```
 
@@ -213,7 +213,7 @@ Same three tiers. Per dependency:
 ```typescript
 import { run, timeout } from 'awaitly';
 
-const result = await run({ slowOp: timeout(slowOperation, 5000) }, async (s) => s.slowOp(), { workflowName: 'slowOp' });
+const result = await run({ slowOp: timeout(slowOperation, 5000) }, async (s) => s.slowOp(), { name: 'slowOp' });
 // error union gains TimeoutError
 ```
 
@@ -234,7 +234,7 @@ import { run, fallback } from 'awaitly';
 const result = await run(
   { sendEmail: fallback(sendEmail, () => ({ queued: true })) },
   async (s) => s.sendEmail(user.id),
-  { workflowName: 'sendEmail' }
+  { name: 'sendEmail' }
 );
 // sendEmail's errors are consumed, so they never reach result.error
 ```
@@ -251,7 +251,7 @@ const result = await run({ fetchUser, fetchApi }, async (s, { step }) => {
     retry: { attempts: 3, backoff: 'exponential', initialDelay: 100 },
   });
   return data;
-}, { workflowName: 'loadData' });
+}, { name: 'loadData' });
 ```
 
 Inside a workflow the same options live on `step`, plus the `step.retry(id, fn, opts)`

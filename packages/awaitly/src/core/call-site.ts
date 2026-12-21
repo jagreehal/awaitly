@@ -43,7 +43,7 @@ function isOwnFrame(path: string): boolean {
  *
  * A frame that awaitly called is a callback you passed in. V8 names an inline
  * arrow after the code around it (`run.workflowName` for
- * `run(deps, async (s) => ..., { workflowName })`), so such a frame records no
+ * `run(deps, async (s) => ..., { name })`), so such a frame records no
  * `code.function.name`.
  *
  * The caller is the first frame below that is your code or awaitly's: `node:`

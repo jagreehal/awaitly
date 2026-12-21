@@ -191,10 +191,11 @@ function unnamedTraceDiagnostic(root: StaticWorkflowIR["root"]): StrictDiagnosti
   const literal = `'${JSON.stringify(name).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
   const fix = {
     "createWorkflow(deps)": `Name it where it is created: createWorkflow(${literal}, deps)`,
-    "run(fn)": `Pass the name: run(fn, { workflowName: ${literal} }), or pass a named function`,
-    "run(deps, fn)": `Pass the name: run(deps, fn, { workflowName: ${literal} }), or pass a named function`,
+    "run(fn)": `Pass the name: run(fn, { name: ${literal} }), or pass a named function`,
+    "run(deps, fn)": `Pass the name: run(deps, fn, { name: ${literal} }), or pass a named function`,
+    "run.strict(fn)": `Add the name beside catchUnexpected: run.strict(fn, { name: ${literal}, catchUnexpected }), or pass a named function`,
     // An empty name wins over the callback's own name, so naming the callback can't help.
-    "workflowName: ''": `Replace workflowName: '' with workflowName: ${literal}, or remove it and pass a named function`,
+    "workflowName: ''": `Use one non-empty name: { name: ${literal} } with no empty workflowName, or remove both and pass a named function`,
   }[root.unnamedTrace ?? "run(deps, fn)"];
   return createDiagnostic({
     rule: "unnamed-trace",

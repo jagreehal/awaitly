@@ -53,12 +53,12 @@ const result = await run({ getUser, getOrders }, async (s) => {
   const user = await s.getUser('1');         // User, not Result<User, ...>
   const orders = await s.getOrders(user.id); // Order[], not Result<Order[], ...>
   return { user, orders };
-}, { workflowName: 'loadOrders' });
+}, { name: 'loadOrders' });
 ```
 
 Inside the callback there are no Results and no error checks, only values. The
 property names (`getUser`, `getOrders`) become the step names used in diagrams and
-traces, so you never write an id by hand. `workflowName` names the run in those traces.
+traces, so you never write an id by hand. `name` names the run in those traces.
 
 ## Errors exit early
 
@@ -69,7 +69,7 @@ const result = await run({ getUser, getOrders }, async (s) => {
   const user = await s.getUser('999');       // returns err({ type: 'NOT_FOUND' }) — stops here
   const orders = await s.getOrders(user.id); // never runs
   return { user, orders };
-}, { workflowName: 'loadOrders' });
+}, { name: 'loadOrders' });
 
 result.ok;    // false
 result.error; // { type: 'NOT_FOUND' }
@@ -163,7 +163,7 @@ const result = await run({ getUser }, async (s, { step }) => {
   });
   // errors: ({ type: 'NAME_REQUIRED' } | { type: 'TOO_YOUNG'; minimum: number })[]
   return { allowed: errors.length === 0, blockers: errors.map((e) => e.type) };
-}, { workflowName: 'previewSignup' });
+}, { name: 'previewSignup' });
 //    ^? Result<{ allowed: boolean; blockers: ... }, { type: 'NOT_FOUND' } | UnexpectedError>
 ```
 
@@ -198,7 +198,7 @@ const result = await run({ getUser, failOnOutage }, async (s, { step }) => {
   });
   await s.failOnOutage(errors.find((e) => e.type === 'FRAUD_UNAVAILABLE'));
   return { blockers: errors.map((e) => e.type) };
-}, { workflowName: 'previewSignup' });
+}, { name: 'previewSignup' });
 //    ^? error: { type: 'NOT_FOUND' } | { type: 'FRAUD_UNAVAILABLE' } | UnexpectedError
 ```
 
