@@ -1,5 +1,12 @@
 # awaitly-postgres
 
+## 47.0.0
+
+### Patch Changes
+
+- Updated dependencies [1616131]
+  - awaitly@7.9.0
+
 ## 46.0.0
 
 ### Minor Changes

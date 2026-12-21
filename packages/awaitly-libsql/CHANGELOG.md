@@ -1,5 +1,12 @@
 # awaitly-libsql
 
+## 46.0.0
+
+### Patch Changes
+
+- Updated dependencies [1616131]
+  - awaitly@7.9.0
+
 ## 45.0.0
 
 ### Minor Changes

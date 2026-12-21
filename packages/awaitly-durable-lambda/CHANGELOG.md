@@ -1,5 +1,12 @@
 # awaitly-durable-lambda
 
+## 11.0.0
+
+### Patch Changes
+
+- Updated dependencies [1616131]
+  - awaitly@7.9.0
+
 ## 10.0.0
 
 ### Patch Changes

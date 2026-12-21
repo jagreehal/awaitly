@@ -1,5 +1,12 @@
 # awaitly-durable-cloudflare
 
+## 4.0.0
+
+### Patch Changes
+
+- Updated dependencies [1616131]
+  - awaitly@7.9.0
+
 ## 3.0.0
 
 ### Patch Changes
