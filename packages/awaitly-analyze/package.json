@@ -76,7 +76,7 @@
     "@total-typescript/tsconfig": "1.0.4",
     "@types/node": "26.6.12",
     "mermaid": "13.0.0",
-    "ts-morph": "28.0.0",
+    "ts-morph": "29.1.0",
     "tsgo": "npm:typescript@7.0.2",
     "tsup": "9.0.0",
     "tsx": "4.23.16",
