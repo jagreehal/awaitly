@@ -383,8 +383,8 @@ importers:
         specifier: 2.1.0
         version: 2.1.0(@aws/durable-execution-sdk-js@3.2.0)(@opentelemetry/api@1.9.1)(@opentelemetry/core@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-node@2.12.0(@opentelemetry/api@1.9.1))
       '@aws/durable-execution-sdk-js-testing':
-        specifier: 1.4.0
-        version: 1.4.0(@aws/durable-execution-sdk-js@3.2.0)
+        specifier: 1.4.2
+        version: 1.4.2(@aws/durable-execution-sdk-js@3.2.0)
       '@opentelemetry/api':
         specifier: 1.9.1
         version: 1.9.1
@@ -854,8 +854,8 @@ packages:
       '@aws/durable-execution-sdk-js':
         optional: true
 
-  '@aws/durable-execution-sdk-js-testing@1.4.0':
-    resolution: {integrity: sha512-BZQl85zgDjUnUkx8gUpbKyWlZr4uKSS8b4uTH8iOEGtj0YH56vDGCPE1Ah+2zpVLZoWL/P/kaR9UYrStkA7oJg==}
+  '@aws/durable-execution-sdk-js-testing@1.4.2':
+    resolution: {integrity: sha512-wWfVfbZcmeeCMNGkeGblCEzb/EAC40HjKrehDWJgAc2ZDKncGt1KUImVKiaZOyBIxaouzNHb4ngq9VdRvBxw3Q==}
     engines: {node: '>=22'}
     hasBin: true
     peerDependencies:
@@ -10194,7 +10194,7 @@ snapshots:
     optionalDependencies:
       '@aws/durable-execution-sdk-js': 3.2.0
 
-  '@aws/durable-execution-sdk-js-testing@1.4.0(@aws/durable-execution-sdk-js@3.2.0)':
+  '@aws/durable-execution-sdk-js-testing@1.4.2(@aws/durable-execution-sdk-js@3.2.0)':
     dependencies:
       '@aws-sdk/client-lambda': 3.1192.0
       '@aws/durable-execution-sdk-js': 3.2.0
