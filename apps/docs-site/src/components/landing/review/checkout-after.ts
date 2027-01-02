@@ -1,6 +1,6 @@
 // Source for checkout-after.json, the homepage review chart. Regenerate with:
 //   npx awaitly-analyze checkout-after.ts --format=xstate --no-output-adjacent > checkout-after.json
-// then delete meta.location from each state (it holds this machine's absolute path).
+// then delete meta.location from each state (the page has no use for it).
 import { createWorkflow, ok, err, type AsyncResult } from 'awaitly';
 
 type Hold = { id: string };

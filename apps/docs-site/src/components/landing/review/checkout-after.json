@@ -86,6 +86,9 @@
     "failed": {
       "id": "failed",
       "type": "final",
+      "tags": [
+        "error"
+      ],
       "description": "Fails with: OUT_OF_STOCK | FRAUD_FLAGGED | CARD_DECLINED | SHIP_FAILED",
       "meta": {
         "errors": [

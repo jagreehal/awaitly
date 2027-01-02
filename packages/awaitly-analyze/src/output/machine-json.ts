@@ -31,10 +31,12 @@
  * - loop → `iterate` into the body, back to the loop state, `done` to leave.
  *
  * Errors lead to the `failed` final state, and its `meta.errors` lists the error
- * tags. Targets use `#id`. Ids are the DSL's semantic ids with `.` and `#`
+ * tags. Every final state a failure ends in is tagged `error`. Targets use `#id`. Ids are the DSL's semantic ids with `.` and `#`
  * replaced by `_`, since XState reads both as target syntax.
  */
 
+import { existsSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import { stepStateId } from "./dsl";
 import {
   extractFunctionName,
@@ -57,6 +59,8 @@ export interface MachineJSONState {
   type?: "parallel" | "final";
   initial?: string;
   description?: string;
+  /** `error` on a final state that a failure ends in */
+  tags?: Array<string>;
   states?: Record<string, MachineJSONState>;
   invoke?: { id: string; src: string; onDone: MachineJSONTransition; onError: MachineJSONTransition };
   /** A list is tried in order: the first transition whose guard passes is taken. */
@@ -66,7 +70,7 @@ export interface MachineJSONState {
 
 /** What a state carries besides XState's own fields; the named keys are the ones trace tools read. */
 export interface MachineJSONMeta {
-  /** Where the source calls it */
+  /** Where the source calls it. `filePath` starts at the repository root. */
   location?: { filePath: string; line: number; column: number };
   /** The authored step id, when the state id had to change */
   stepId?: string;
@@ -152,8 +156,22 @@ function stateId(ctx: Ctx, raw: string): string {
   return id;
 }
 
+/** `file` from the root of its repository, or its name alone outside one: a published chart shows no local folders. */
+function sourcePath(file: string): string {
+  for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) {
+      return relative(dir, file).replaceAll("\\", "/");
+    }
+  }
+
+  return basename(file);
+}
+
+/** A final state that a failure ends in. */
+const failure = (id: string): MachineJSONState => ({ id, type: "final", tags: ["error"] });
+
 function location(loc?: SourceLocation): Pick<MachineJSONMeta, "location"> {
-  return loc ? { location: { filePath: loc.filePath, line: loc.line, column: loc.column } } : {};
+  return loc ? { location: { filePath: sourcePath(loc.filePath), line: loc.line, column: loc.column } } : {};
 }
 
 /** Meta for a state the workflow passes through without telling the runtime. */
@@ -422,11 +440,11 @@ function compileNode(node: StaticFlowNode, states: Record<string, MachineJSONSta
         const branch = compileNode(child, inner, ctx);
         ctx.failed = outerFailed;
         ctx.deferUndo = outerDefer;
-        if (ctx.keepIn) inner[ctx.keepIn] = { id: ctx.keepIn, type: "final" };
+        if (ctx.keepIn) inner[ctx.keepIn] = failure(ctx.keepIn);
         ctx.keepIn = outerKeep;
         inner[finalId] = { id: finalId, type: "final" };
         if (settled) {
-          inner[failedId] = { id: failedId, type: "final" };
+          inner[failedId] = failure(failedId);
           regionFailures.push(failedId);
         }
         for (const o of branch.outs) o.to(finalId);
@@ -605,14 +623,12 @@ export function renderMachineJSON(ir: StaticWorkflowIR): MachineJSON {
 
   states[ctx.done] = { id: ctx.done, type: "final" };
   states[ctx.failed] = {
-    id: ctx.failed,
-    type: "final",
+    ...failure(ctx.failed),
     ...(errors.length ? { description: `Fails with: ${errors.join(" | ")}`, meta: { errors } } : {}),
   };
   if (ctx.compensationFailed) {
     states[ctx.compensationFailed] = {
-      id: ctx.compensationFailed,
-      type: "final",
+      ...failure(ctx.compensationFailed),
       description: "Fails with: SagaCompensationError",
       meta: { errors: ["SagaCompensationError"] },
     };
