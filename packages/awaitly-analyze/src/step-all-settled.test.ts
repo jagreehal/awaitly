@@ -58,7 +58,7 @@ describe("step.allSettled", () => {
     const region = Object.values(checks.states!)[0]!;
     const step = Object.values(region.states!).find((s) => s.invoke)!;
     const kept = step.invoke!.onError.target!.slice(1);
-    expect(region.states![kept]).toEqual({ id: kept, type: "final" });
+    expect(region.states![kept]).toEqual({ id: kept, type: "final", tags: ["error"] });
     expect(checks.on!["xstate.done.state"]).toEqual({ target: "#done", matches: { stateId: "checks" } });
   });
 

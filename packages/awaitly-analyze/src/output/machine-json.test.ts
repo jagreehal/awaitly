@@ -1,3 +1,5 @@
+/// <reference types="node" />
+
 /**
  * Tests for the XState MachineJSON renderer.
  *
@@ -6,10 +8,12 @@
  * definition is a connected machine: each `#target` names a state and each
  * state is reachable from the initial one.
  */
-import { readdirSync, readFileSync, statSync } from "fs";
-import { join } from "path";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, beforeEach } from "vitest";
-import { analyzeWorkflowSource, resetIdCounter, renderMachineJSON } from "../index";
+import { analyze, analyzeWorkflowSource, resetIdCounter, renderMachineJSON } from "../index";
+import type { StaticWorkflowIR } from "../types";
 import type { MachineJSON, MachineJSONState, MachineJSONTransition } from "./machine-json";
 
 const FIXTURES_DIR = join(__dirname, "..", "__fixtures__");
@@ -18,6 +22,10 @@ function machineOf(source: string): MachineJSON {
   const [ir] = analyzeWorkflowSource(source);
   return renderMachineJSON(ir!);
 }
+
+/** The source files a workflow's states name. */
+const sourceFiles = (ir: StaticWorkflowIR) =>
+  new Set([...statesById(renderMachineJSON(ir)).values()].flatMap((state) => state.meta?.location?.filePath ?? []));
 
 /** Every state in the machine, nested ones included, keyed by id. */
 function statesById(machine: MachineJSON): Map<string, MachineJSONState> {
@@ -48,7 +56,7 @@ function reachable(machine: MachineJSON): Set<string> {
     seen.add(id);
     const state = byId.get(id)!;
     if (state.type === "parallel") Object.values(state.states ?? {}).forEach((region) => visit(region.id));
-    else if (state.initial) visit(state.states![state.initial]!.id);
+    else if (state.initial !== undefined && state.initial !== "") visit(state.states![state.initial]!.id);
     for (const t of transitionsOf(state)) visit(t.target.slice(1));
   };
   visit(machine.states[machine.initial]!.id);
@@ -90,8 +98,30 @@ describe("renderMachineJSON", () => {
     });
     expect(machine.states.charge!.invoke!.onDone).toEqual({ target: "#done" });
     expect(machine.states.done).toEqual({ id: "done", type: "final" });
-    expect(machine.states.failed!.type).toBe("final");
+    expect(machine.states.failed).toMatchObject({ type: "final", tags: ["error"] });
     expect(machine.states.failed!.meta!.errors).toEqual(["NOT_FOUND", "DECLINED"]);
+  });
+
+  it("names source files from the repository root, and by name alone outside one", () => {
+    const folder = mkdtempSync(join(tmpdir(), "awaitly-paths-"));
+    const file = join(folder, "src", "flow.ts");
+
+    try {
+      mkdirSync(join(folder, "src"));
+      writeFileSync(
+        file,
+        `import { createWorkflow } from "awaitly/workflow";
+        const save = async () => 1;
+        const flow = createWorkflow("flow", { save });
+        export const go = () => flow.run(async ({ step, deps }) => step("save", () => deps.save()));`
+      );
+      expect(sourceFiles(analyze(file).single())).toEqual(new Set(["flow.ts"]));
+
+      mkdirSync(join(folder, ".git"));
+      expect(sourceFiles(analyze(file).single())).toEqual(new Set(["src/flow.ts"]));
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
   });
 
   it("routes later-step errors through compensating states before failed", () => {
@@ -128,6 +158,7 @@ describe("renderMachineJSON", () => {
     expect(machine.states.compensation_failed).toEqual({
       id: "compensation_failed",
       type: "final",
+      tags: ["error"],
       description: "Fails with: SagaCompensationError",
       meta: { errors: ["SagaCompensationError"] },
     });
@@ -273,7 +304,11 @@ describe("renderMachineJSON", () => {
       }
     `);
     const machine = renderMachineJSON(irs.find((ir) => ir.root.workflowName === "saga")!);
-    const failing = Object.values(machine.states).filter((st) => st.invoke && !st.meta?.compensationFor && st.id !== "reserve");
+
+    const failing = Object.values(machine.states).filter((state) =>
+      state.invoke !== undefined && (state.meta?.compensationFor ?? "") === "" && state.id !== "reserve"
+    );
+
     expect(failing.length).toBeGreaterThan(0);
     for (const st of failing) expect(st.invoke!.onError).toEqual({ target: "#release" });
   });
@@ -299,6 +334,8 @@ describe("renderMachineJSON", () => {
     const byId = statesById(machine);
 
     expect(byId.get("a")!.invoke!.onError).toEqual({ target: "#parallel_1_branch_0_failed" });
+    expect(byId.get("parallel_1_branch_0_failed")!.tags).toEqual(["error"]);
+    expect(byId.get("parallel_1_branch_0_done")!.tags).toBeUndefined();
     const join = machine.states.parallel_1!.on!["xstate.done.state"] as MachineJSONTransition[];
     expect(join[0]!.target).toBe("#parallel_1_undo");
   });

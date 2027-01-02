@@ -2870,22 +2870,16 @@
       "count": 5
     },
     "typescript/no-unnecessary-type-assertion": {
-      "count": 42
+      "count": 41
     },
     "typescript/no-unsafe-type-assertion": {
       "count": 4
-    },
-    "typescript/strict-boolean-expressions": {
-      "count": 3
     },
     "unicorn/consistent-function-scoping": {
       "count": 1
     },
     "unicorn/no-array-sort": {
       "count": 1
-    },
-    "unicorn/prefer-node-protocol": {
-      "count": 2
     },
     "unicorn/prefer-structured-clone": {
       "count": 1
